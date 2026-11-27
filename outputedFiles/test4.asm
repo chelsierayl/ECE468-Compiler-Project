@@ -1,0 +1,28 @@
+.section .text
+LI t0, 1
+LA t1, 0x20000000
+SW t0, 0(t1)
+LI t2, 2
+LA t3, 0x20000004
+SW t2, 0(t3)
+LI t4, 3
+LA t5, 0x20000008
+SW t4, 0(t5)
+LA t9, 536870916
+LW t6,0(t9)
+LA t10, 536870920
+LW t7,0(t10)
+ADD t8, t6, t7
+LI t11, 2
+MUL t13, t11, t8
+LA t17, 536870912
+LW t15,0(t17)
+DIV t16, t13, t15
+LA t19, 0x2000000c
+SW t16, 0(t19)
+LA t21, 536870924
+LW t20,0(t21)
+PUTI t20
+HALT
+HALT
+.section .strings

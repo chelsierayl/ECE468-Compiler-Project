@@ -1,0 +1,22 @@
+.section .text
+FIMM.S f0, 2.5
+LA t0, 0x20000004
+FSW f0, 0(t0)
+LA t1, 536870916
+FLW f1,0(t1)
+FIMM.S f2, 1.0
+FADD.S f3, f1, f2
+LA t2, 0x20000008
+FSW f3, 0(t2)
+LI t3, 2
+LA t4, 0x20000000
+SW t3, 0(t4)
+LA t5, 536870920
+FLW f5,0(t5)
+PUTF f5
+LA t7, 536870912
+LW t6,0(t7)
+PUTI t6
+HALT
+HALT
+.section .strings

@@ -1,0 +1,25 @@
+.section .text
+LI t0, 1
+LA t1, 0x20000000
+SW t0, 0(t1)
+LI t2, 2
+LA t3, 0x20000004
+SW t2, 0(t3)
+LA t4, 0x10000000
+PUTS t4
+GETI t5
+LA t6, 0x20000008
+SW t5, 0(t6)
+LA t10, 536870916
+LW t7,0(t10)
+LA t11, 536870920
+LW t8,0(t11)
+MUL t9, t7, t8
+LA t15, 536870912
+LW t12,0(t15)
+ADD t14, t12, t9
+PUTI t14
+HALT
+HALT
+.section .strings
+0x10000000 "Enter a number: "

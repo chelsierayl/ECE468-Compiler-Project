@@ -1,0 +1,25 @@
+.section .text
+FIMM.S f0, 1.3
+LA t0, 0x20000000
+FSW f0, 0(t0)
+FIMM.S f1, 2.5
+LA t1, 0x20000004
+FSW f1, 0(t1)
+LA t2, 0x10000000
+PUTS t2
+GETF f2
+LA t3, 0x20000008
+FSW f2, 0(t3)
+LA t4, 536870916
+FLW f3,0(t4)
+LA t5, 536870920
+FLW f4,0(t5)
+FMUL.S f5, f3, f4
+LA t6, 536870912
+FLW f6,0(t6)
+FADD.S f8, f6, f5
+PUTF f8
+HALT
+HALT
+.section .strings
+0x10000000 "Enter a number: "
