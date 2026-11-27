@@ -213,12 +213,12 @@ std::string storeType(std::string operand, std::string type, std::string &regist
 			addressText = std::to_string(SYMBOLTABLE[j].address);
 			if(type == "int")
 			{
-				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "LW " + registerName + ",0("
+				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "LW " + registerName + ", 0("
 				+ addressRegister + ")\n";
 			}
 			if(type == "float")
 			{
-				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "FLW " + registerName + ",0("
+				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "FLW " + registerName + ", 0("
 				+ addressRegister + ")\n";
 			}
 
