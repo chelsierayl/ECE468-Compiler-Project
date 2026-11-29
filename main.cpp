@@ -26,11 +26,24 @@ struct ExpressionNode {
 	ExpressionNode* right = nullptr;
 };
 
+struct ConditionNode {
+	MicroCParser::ExprContext* leftExpression;
+	std::string comparisonOp;
+	MicroCParser::ExprContext* rightExpression;
+
+	ExpressionNode* builtLeftExpression = nullptr;
+	ExpressionNode* builtRightExpression = nullptr;
+};
+
 struct Statement {
 	std::string kind; //kind of statement
 	MicroCParser::IdentContext* ident = nullptr; //destintation/identifier
 	MicroCParser::ExprContext* expr = nullptr; //expression
 	ExpressionNode* builtExpression = nullptr;
+	//milestone 3 addition
+	ConditionNode* condition = nullptr;
+	std::vector<Statement> body; //if / while
+	std::vector<Statement> elseBody; //else
 };
 
 struct IRInstr {
@@ -39,6 +52,9 @@ struct IRInstr {
 	std::string destination;
 	std::string operand1;
 	std::string operand2;
+	
+	//milestone3
+	std::string comparison;
 };
 
 struct TempMapping {
@@ -146,15 +162,27 @@ ExpressionNode* treeHelper(MicroCParser::ExprContext* statement)
 	}
 }
 
-void buildAST()
+void buildAST(std::vector<Statement> &statements)
 {
-	//go through statement table
-	for(int i = 0; i < STATEMENTTABLE.size(); i++)
+	//go through statement 
+	for(int i = 0; i < statements.size(); i++)
 	{
 		//skip when expression is blank (read statements, ...)
-		if(STATEMENTTABLE[i].expr != nullptr)
+		//instead of using global variable, switch to statements vector so that
+		//it can work for nested statements
+		if(statements[i].expr != nullptr)
 		{
-			STATEMENTTABLE[i].builtExpression = treeHelper(STATEMENTTABLE[i].expr);
+			statements[i].builtExpression = treeHelper(statements[i].expr);
+		}
+		//add this for milestone 3 conditions
+		if(statements[i].condition != nullptr)
+		{
+			statements[i].condition->builtLeftExpression = treeHelper(statements[i].condition->leftExpression);
+			statements[i].condition->builtRightExpression = treeHelper(statements[i].condition->rightExpression);
+
+			//nested conditions
+			buildAST(statements[i].body);
+			buildAST(statements[i].elseBody);
 		}
 	}
 }
@@ -269,6 +297,246 @@ std::string printText(int i, std::string opp, FILE* outputFile, int type)
 	return(tempNameD);
 }
 
+std::vector<Statement> bodyVector(MicroCParser::StatementsContext* statements)
+{
+	std::string kind; //kind of statement
+	MicroCParser::IdentContext* ident = nullptr; //destintation/identifier
+	MicroCParser::ExprContext* expr = nullptr; //expression
+	ExpressionNode* builtExpression = nullptr;
+	//milestone 3 addition
+	ConditionNode* condition = nullptr;
+	std::vector<Statement> body; //if / while
+	std::vector<Statement> elseBody; //else
+
+	std::vector<Statement> resultVector;
+
+	while(statements != nullptr)
+	{
+		auto* statement = statements->statement();
+		if(statement == nullptr)
+		{
+			break;
+		}
+
+		//clear info
+		kind = "";
+		ident = nullptr;
+		expr = nullptr;
+		condition = nullptr;
+		body.clear();
+		elseBody.clear();
+		
+		auto* base = statement->base_stmt();
+
+		if(base == nullptr)
+		{
+			MicroCParser::CondContext* antlrCondition = nullptr;
+			condition = new ConditionNode;
+
+			//first check if it is while or if conditional / loop
+			if(statement->if_stmt() != nullptr)
+			{
+				antlrCondition = statement->if_stmt()->cond();
+				kind = "if";
+				body = bodyVector(statement->if_stmt()->statements(0));
+				
+				//check if it has other body
+				if(statement->if_stmt()->statements().size() > 1)
+				{
+					elseBody = bodyVector(statement->if_stmt()->statements(1));
+				}
+			}
+			else if(statement->while_stmt() != nullptr)
+			{
+				antlrCondition = statement->while_stmt()->cond();
+				kind = "while";
+				body = bodyVector(statement->while_stmt()->statements());
+			}
+
+			condition->leftExpression = antlrCondition->expr(0);
+			condition->comparisonOp = antlrCondition->cmpop()->getText();
+			condition->rightExpression = antlrCondition->expr(1);
+		}
+		//now go through other types of statements
+		else if(base->assign_stmt() != nullptr)
+		{
+			kind = "assignment";
+			ident = base->assign_stmt()->ident();
+			expr = base->assign_stmt()->expr();
+		}
+		//read
+		else if(base->read_stmt() != nullptr)
+		{
+			kind = "read";
+			ident = base->read_stmt()->ident();
+			expr = NULL;
+		}
+		//print
+		else if(base->print_stmt() != nullptr)
+		{
+			kind = "print";
+			ident = NULL;
+			expr = base->print_stmt()->expr();
+		}
+		//return
+		else if(base->return_stmt() != nullptr)
+		{
+			kind = "return";
+			ident = NULL;
+			expr = base->return_stmt()->expr();
+		}
+	
+		resultVector.push_back({kind, ident, expr, builtExpression, condition, body, elseBody});
+		//move loop forward
+		statements = statements->statements();
+	}
+
+	return(resultVector);
+}
+
+void buildIR(std::vector<Statement> &statements, int &t, int &counter)
+{
+	for(int i=0; i < statements.size(); i++)
+	{
+		IRInstr newIR;
+		std::string operand;
+		
+		if(statements[i].kind == "read")
+		{
+			newIR.destination = statements[i].ident->getText();
+			newIR.operation = "read";
+			for(int j=0; j < SYMBOLTABLE.size(); j++)
+			{
+				if(SYMBOLTABLE[j].name == newIR.destination)
+				{
+					newIR.type = SYMBOLTABLE[j].type;
+					break;
+				}
+			}
+			IR.push_back({newIR.operation, newIR.type, newIR.destination, newIR.operand1, newIR.operand2, ""});
+		}
+		//go through expression
+		else if((statements[i].builtExpression != nullptr))
+		{
+			operand = examineExpression(statements[i].builtExpression, t);
+			if(statements[i].kind == "assignment")
+			{
+				newIR.operation = "copy";
+				newIR.destination = statements[i].ident->getText();
+				newIR.operand1 = operand;
+				for(int j=0; j < SYMBOLTABLE.size(); j++)
+				{
+					if(SYMBOLTABLE[j].name == newIR.destination)
+					{
+						newIR.type = SYMBOLTABLE[j].type;
+						break;
+					}
+				}
+			}
+
+			else if(statements[i].kind == "print")
+			{
+				newIR.operation = "print";
+				newIR.operand1 = operand;
+				newIR.type = statements[i].builtExpression->type;
+	
+			}
+			else if(statements[i].kind == "return")
+			{
+				newIR.operation = "return";
+				newIR.operand1 = operand;
+				newIR.type = statements[i].builtExpression->type;
+			}
+			IR.push_back({newIR.operation, newIR.type, newIR.destination, newIR.operand1, newIR.operand2, ""});
+		}
+		else if(statements[i].kind == "if" || statements[i].kind == "while")
+		{
+				//create labels
+				std::string elseL = "else_" + std::to_string(counter++);
+				std::string endL = "end_" + std::to_string(counter++);
+
+				if(statements[i].kind == "if")
+				{
+					newIR.operand1 = examineExpression(statements[i].condition->builtLeftExpression, t);
+					newIR.operand2 = examineExpression(statements[i].condition->builtRightExpression, t);
+					newIR.type = statements[i].condition->builtLeftExpression->type;
+					
+					//FALSE branch to else/end
+					newIR.operation = "false";
+
+					//check if there is an else
+					if(statements[i].elseBody.empty() == false)
+					{
+						newIR.destination = elseL;
+					}
+					else
+					{
+						newIR.destination = endL;
+					}
+					newIR.comparison = statements[i].condition->comparisonOp;
+
+					//push in else or end
+					IR.push_back(newIR);
+					
+					//call for body
+					buildIR(statements[i].body, t, counter);
+
+					if(statements[i].elseBody.empty() == false)
+					{
+						//jump instruction
+						newIR.operation = "jump";
+						newIR.destination = endL;
+						IR.push_back(newIR);
+
+						//else
+						newIR.operation = "else";
+						newIR.destination = elseL;
+						IR.push_back(newIR);
+
+						//check else body, will return immediately if empty
+						buildIR(statements[i].elseBody, t, counter);
+					}
+					//end
+					newIR.operation = "end";
+					newIR.destination = endL;
+					IR.push_back(newIR);
+
+				}
+				else if(statements[i].kind == "while")
+				{
+					//start
+					std::string startL = "loop_" + std::to_string(counter++);
+					newIR.operation = "start";
+					newIR.destination = startL;
+					IR.push_back(newIR);
+
+					//condition calculations
+					newIR.operand1 = examineExpression(statements[i].condition->builtLeftExpression, t);
+					newIR.operand2 = examineExpression(statements[i].condition->builtRightExpression, t);
+					newIR.type = statements[i].condition->builtLeftExpression->type;
+
+					//false branch to end 
+					newIR.operation = "false";
+					newIR.destination = endL;
+					newIR.comparison = statements[i].condition->comparisonOp;
+					IR.push_back(newIR);
+
+					buildIR(statements[i].body, t, counter);
+
+					//jump instruction
+					newIR.operation = "jump";
+					newIR.destination = startL;
+					IR.push_back(newIR);
+
+					//end
+					newIR.operation = "end";
+					newIR.destination = endL;
+					IR.push_back(newIR);
+				}
+		}
+	}
+}
+
 int main(int argc, char **argv) {
 
 	std::ifstream inputFile(argv[1]);
@@ -347,132 +615,24 @@ int main(int argc, char **argv) {
 			strDeclaration = declarations->str_decl();
 		}
 		//END OF SYMBOL TABLE CREATION
+		
 		//BEGIN AST
-
-		auto* statements = tree->function()->statements();
-
-		std::string statementKind;
-		MicroCParser::IdentContext* identifier = nullptr; //destintation/identifier
-		MicroCParser::ExprContext* expression = nullptr; //expression
-
-		while((statements) != nullptr)
-		{
-			auto* statement = statements->statement();
-			if(statement == nullptr)
-			{
-				break;
-			}
-
-			auto* base = statement->base_stmt();
-
-			//check if empty
-			if(base == nullptr)
-			{
-				break;
-			}
-
-			//check what type of statement
-			//assignment
-			if(base->assign_stmt() != nullptr)
-			{
-				statementKind = "assignment";
-				identifier = base->assign_stmt()->ident();
-				expression = base->assign_stmt()->expr();
-			}
-			//read
-			else if(base->read_stmt() != nullptr)
-			{
-				statementKind = "read";
-				identifier = base->read_stmt()->ident();
-				expression = NULL;
-			}
-			//print
-			else if(base->print_stmt() != nullptr)
-			{
-				statementKind = "print";
-				identifier = NULL;
-				expression = base->print_stmt()->expr();
-			}
-			//return
-			else if(base->return_stmt() != nullptr)
-			{
-				statementKind = "return";
-				identifier = NULL;
-				expression = base->return_stmt()->expr();
-			}
-
-			//store values in statement table
-			STATEMENTTABLE.push_back({statementKind, identifier, expression});
-
-			//next statement
-			statements = statements->statements();
-		}
+		STATEMENTTABLE = bodyVector(tree->function()->statements());
 
 		//after collecting info, build AST
-		buildAST();
+		buildAST(STATEMENTTABLE);
 		//END AST
 
 		//BEGIN IR
-
-		std::string operand;
-		int t=0; //temporary counter
+		int t = 0; //temporary counter
+		//actual registers
 		treg = 0;
 		freg = 0;
+		int counter = 0;
 		std::string riscVdest;
 
-		for(int i=0; i < STATEMENTTABLE.size(); i++)
-		{
-			IRInstr newIR;
-
-			if(STATEMENTTABLE[i].kind == "read")
-			{
-				newIR.destination = STATEMENTTABLE[i].ident->getText();
-				newIR.operation = "read";
-				for(int j=0; j < SYMBOLTABLE.size(); j++)
-				{
-					if(SYMBOLTABLE[j].name == newIR.destination)
-					{
-						newIR.type = SYMBOLTABLE[j].type;
-						break;
-					}
-				}
-				IR.push_back({newIR.operation, newIR.type, newIR.destination, newIR.operand1, newIR.operand2});
-			}
-			//go through expression
-			else if((STATEMENTTABLE[i].builtExpression != nullptr))
-			{
-				operand = examineExpression(STATEMENTTABLE[i].builtExpression, t);
-				if(STATEMENTTABLE[i].kind == "assignment")
-				{
-					newIR.operation = "copy";
-					newIR.destination = STATEMENTTABLE[i].ident->getText();
-					newIR.operand1 = operand;
-					for(int j=0; j < SYMBOLTABLE.size(); j++)
-					{
-						if(SYMBOLTABLE[j].name == newIR.destination)
-						{
-							newIR.type = SYMBOLTABLE[j].type;
-							break;
-						}
-					}
-				}
-
-				else if(STATEMENTTABLE[i].kind == "print")
-				{
-					newIR.operation = "print";
-					newIR.operand1 = operand;
-					newIR.type = STATEMENTTABLE[i].builtExpression->type;
-			
-				}
-				else if(STATEMENTTABLE[i].kind == "return")
-				{
-					newIR.operation = "return";
-					newIR.operand1 = operand;
-					newIR.type = STATEMENTTABLE[i].builtExpression->type;
-				}
-				IR.push_back({newIR.operation, newIR.type, newIR.destination, newIR.operand1, newIR.operand2});
-			}
-		}
+		//move IR into function call so that it can be recursive
+		buildIR(STATEMENTTABLE, t, counter);
 		//END IR
 
 		//BEGIN RISC-V
@@ -487,19 +647,132 @@ int main(int argc, char **argv) {
 		fprintf(outputFile, ".section .text\n");
 		for(int i=0; i < IR.size(); i++)
 		{
+			std::string sourceReg = "";
+			std::string sourceText = "";
+            std::string instruction = "";
+
 			//CHECK RETURN FIRST
 			if(IR[i].operation == "return")
 			{
 				fprintf(outputFile, "HALT\n");
-				break;
+				continue;
+			}
+			//milestone 3 additions
+
+			//check start, else, end
+			else if(IR[i].operation == "start" || IR[i].operation == "else" || IR[i].operation == "end")
+			{
+				fprintf(outputFile, "%s:\n", IR[i].destination.c_str());
+			}
+			//check jump
+			else if(IR[i].operation == "jump")
+			{
+				fprintf(outputFile, "J %s\n", IR[i].destination.c_str());
+			}
+			//check false
+			else if(IR[i].operation == "false")
+			{
+				std::string printOp = ""; //int instr
+
+				std::string fprintOp = ""; //float instr
+				std::string bf = ""; //branch when false
+				std::string third = ""; //third thing printed in float
+				std::string fourth = ""; //fourth thing printed in float
+
+				std::string reg2;
+				std::string sourceText2;
+
+				if(IR[i].type == "int")
+				{
+					sourceReg = "t" + std::to_string(treg++);
+					reg2 = "t" + std::to_string(treg++);
+				}
+				else
+				{
+					sourceReg = "f" + std::to_string(freg++);
+					reg2 = "f" + std::to_string(freg++);
+				}
+
+				sourceText = storeType(IR[i].operand1, IR[i].type, sourceReg);
+				sourceText2 = storeType(IR[i].operand2, IR[i].type, reg2);
+
+				//get comparisons
+				if(IR[i].comparison == "<")
+				{
+					printOp = "BGE";
+
+					fprintOp = "FLT.S";
+					bf = "BEQ";
+					third = sourceReg;
+					fourth = reg2;
+				}
+				if(IR[i].comparison == "<=")
+				{
+					printOp = "BGT";
+
+					fprintOp = "FLE.S";
+					bf = "BEQ";
+					third = sourceReg;
+					fourth = reg2;
+				}
+				if(IR[i].comparison == ">")
+				{
+					printOp = "BLE";
+
+					fprintOp = "FLT.S";
+					bf = "BEQ";
+					third = reg2;
+					fourth = sourceReg;
+				}
+				if(IR[i].comparison == ">=")
+				{
+					printOp = "BLT";
+
+					fprintOp = "FLE.S";
+					bf = "BEQ";
+					third = reg2;
+					fourth = sourceReg;
+				}
+				if(IR[i].comparison == "==")
+				{
+					printOp = "BNE";
+
+					fprintOp = "FEQ.S";
+					bf = "BEQ";
+					third = sourceReg;
+					fourth = reg2;
+				}
+				if(IR[i].comparison == "!=")
+				{
+					printOp = "BEQ";
+
+					fprintOp = "FEQ.S";
+					bf = "BNE";
+					third = sourceReg;
+					fourth = reg2;
+				}
+				
+				//printing
+				std::string resultReg = "t" + std::to_string(treg++);
+				
+				fprintf(outputFile, "%s", sourceText.c_str());
+				fprintf(outputFile, "%s", sourceText2.c_str());
+
+				if(IR[i].type == "int")
+				{
+					fprintf(outputFile, "%s %s, %s, %s\n", printOp.c_str(), sourceReg.c_str(), reg2.c_str(), IR[i].destination.c_str());
+				}
+				else
+				{
+					fprintf(outputFile, "%s %s, %s, %s\n", fprintOp.c_str(), resultReg.c_str(), third.c_str(), fourth.c_str());
+					fprintf(outputFile, "%s %s, x0, %s\n", bf.c_str(), resultReg.c_str(), IR[i].destination.c_str());
+				}
 			}
 
 			//get operation
 
 			//NUMERICAL
-			std::string sourceReg = "";
-			std::string sourceText = "";
-            std::string instruction = "";
+
             if(IR[i].type == "float" || IR[i].type == "int")
             {
 				std::string operation = "";
