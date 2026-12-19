@@ -41,6 +41,24 @@ public:
   virtual void enterFunction(MicroCParser::FunctionContext *ctx) = 0;
   virtual void exitFunction(MicroCParser::FunctionContext *ctx) = 0;
 
+  virtual void enterFunctions(MicroCParser::FunctionsContext *ctx) = 0;
+  virtual void exitFunctions(MicroCParser::FunctionsContext *ctx) = 0;
+
+  virtual void enterProto(MicroCParser::ProtoContext *ctx) = 0;
+  virtual void exitProto(MicroCParser::ProtoContext *ctx) = 0;
+
+  virtual void enterParam(MicroCParser::ParamContext *ctx) = 0;
+  virtual void exitParam(MicroCParser::ParamContext *ctx) = 0;
+
+  virtual void enterParam2(MicroCParser::Param2Context *ctx) = 0;
+  virtual void exitParam2(MicroCParser::Param2Context *ctx) = 0;
+
+  virtual void enterCalls(MicroCParser::CallsContext *ctx) = 0;
+  virtual void exitCalls(MicroCParser::CallsContext *ctx) = 0;
+
+  virtual void enterExpressions(MicroCParser::ExpressionsContext *ctx) = 0;
+  virtual void exitExpressions(MicroCParser::ExpressionsContext *ctx) = 0;
+
   virtual void enterStatements(MicroCParser::StatementsContext *ctx) = 0;
   virtual void exitStatements(MicroCParser::StatementsContext *ctx) = 0;
 

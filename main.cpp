@@ -13,6 +13,8 @@ struct Symbol {
 	std::string type;
 	unsigned int address;
 	std::string stringValue;
+	bool localCheck = false; //0 for not local 1 for local
+	signed int stackOffset = 0;
 };
 
 //intermediate step for AST used to organize information
@@ -21,6 +23,9 @@ struct ExpressionNode {
 	std::string type; //int, float, ...
 	std::string value; //text or var
 	std::string operation; //+, -, /, ...
+	
+	//milestone4: function argument storage
+	std::vector<ExpressionNode*> arguments;
 
 	ExpressionNode* left = nullptr;
 	ExpressionNode* right = nullptr;
@@ -44,6 +49,9 @@ struct Statement {
 	ConditionNode* condition = nullptr;
 	std::vector<Statement> body; //if / while
 	std::vector<Statement> elseBody; //else
+
+	//calls grammer information added mile4
+	MicroCParser::CallsContext* call = nullptr;
 };
 
 struct IRInstr {
@@ -55,11 +63,22 @@ struct IRInstr {
 	
 	//milestone3
 	std::string comparison;
+
+	//milestone4 add arguments for calls
+	std::vector<std::string> arguments;
 };
 
 struct TempMapping {
 	std::string temp;
 	std::string riscVreg;
+};
+
+struct Function {
+	std::string name;
+	std::string returnT;
+	std::vector<Statement> stmts;
+	std::vector<Symbol> localVs;
+	std::vector<Symbol> parameters;
 };
 
 //function declarations
@@ -70,9 +89,41 @@ std::vector<Symbol> SYMBOLTABLE;
 std::vector<Statement> STATEMENTTABLE;
 std::vector<IRInstr> IR;
 std::vector<TempMapping> MAPPING;
+std::vector<Function> FUNCTIONSLIST;
 
 int treg;
 int freg;
+int FUNCTIONI;
+
+//I originally wrote this inside primaryHelper needed to reuse in buildAST so moved it out
+ExpressionNode* callsHelper(MicroCParser::CallsContext* call)
+{
+	ExpressionNode* currentNode = new ExpressionNode; //new node to return
+	
+	currentNode->kind =  "call";
+	currentNode->value = call->ident()->getText();
+	//loop through functionslist and compare the name to value
+	for(int i = 0; i < FUNCTIONSLIST.size(); i++)
+	{
+		//search for a match of name and type
+		if(FUNCTIONSLIST[i].name == currentNode->value)
+		{
+			//store return type
+			currentNode->type = FUNCTIONSLIST[i].returnT;
+			break;
+		}
+	}
+	//to collect each argument call treeHelper
+	auto* argument = call->expressions();
+	//no argument/done stop
+	while(argument != nullptr)
+	{
+		currentNode->arguments.push_back(treeHelper(argument->expr()));
+		argument = argument->expressions();
+	}
+
+	return(currentNode);
+}
 
 ExpressionNode* primaryHelper(MicroCParser::PrimaryContext* primary)
 {
@@ -81,6 +132,11 @@ ExpressionNode* primaryHelper(MicroCParser::PrimaryContext* primary)
 	{
 		return(treeHelper(primary->expr()));
 	}
+	//function call
+	if(primary->calls() != nullptr)
+	{
+		return callsHelper(primary->calls());
+	}
 
 	ExpressionNode* currentNode = new ExpressionNode;
 
@@ -88,13 +144,44 @@ ExpressionNode* primaryHelper(MicroCParser::PrimaryContext* primary)
 	if(primary->ident() != nullptr) {
 		currentNode->value = primary->ident()->getText();
 		currentNode->kind = "var";
+		bool matched = false; //create a bool to track if the variable is found as a localV or parameter
 
-		for(int i=0; i < SYMBOLTABLE.size(); i++)
+		//first check for local variable match
+		for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].localVs.size(); j++)
 		{
-			if(SYMBOLTABLE[i].name == currentNode->value)
+			//search functin local variables
+			if(FUNCTIONSLIST[FUNCTIONI].localVs[j].name == currentNode->value)
 			{
-				currentNode->type = SYMBOLTABLE[i].type;
+				currentNode->type = FUNCTIONSLIST[FUNCTIONI].localVs[j].type;
+				matched = true;
 				break;
+			}
+		}
+		//if not a local variable, check for parameter match
+		if(matched == false)
+		{
+			for(int i = 0; i < FUNCTIONSLIST[FUNCTIONI].parameters.size(); i++)
+			{
+				//search symbol table
+				if(FUNCTIONSLIST[FUNCTIONI].parameters[i].name == currentNode->value)
+				{
+					currentNode->type = FUNCTIONSLIST[FUNCTIONI].parameters[i].type;
+					matched = true;
+					break;
+				}
+			}
+		}
+		//if not local variable or parameter, track value
+		if(matched == false)
+		{
+			for(int i=0; i < SYMBOLTABLE.size(); i++)
+			{
+				if(SYMBOLTABLE[i].name == currentNode->value)
+				{
+					currentNode->type = SYMBOLTABLE[i].type;
+					matched = true;
+					break;
+				}
 			}
 		}
 	}
@@ -174,6 +261,12 @@ void buildAST(std::vector<Statement> &statements)
 		{
 			statements[i].builtExpression = treeHelper(statements[i].expr);
 		}
+		//add this for milestone 4 calls
+		else if(statements[i].call != nullptr)
+		{
+			//build expression for calls
+			statements[i].builtExpression = callsHelper(statements[i].call);
+		}
 		//add this for milestone 3 conditions
 		if(statements[i].condition != nullptr)
 		{
@@ -214,8 +307,22 @@ std::string examineExpression(ExpressionNode* expression, int &t)
 		i.operation = "negate";
 		i.type = expression->type;
 	}
+	//check for function call
+	if(expression->kind == "call")
+	{
+		i.operand1 = expression->value;
+		i.operand2 = "";
+		i.operation = "call";
+		i.type = expression->type;
 
-	IR.push_back({i.operation, i.type, i.destination, i.operand1, i.operand2});
+		//gen IR for each arg and store result op
+		for(int j = 0; j < expression->arguments.size(); j++)
+		{
+			i.arguments.push_back(examineExpression(expression->arguments[j], t));
+		}
+	}
+
+	IR.push_back({i});
 	return(tempName);
 }
 
@@ -230,6 +337,49 @@ std::string storeType(std::string operand, std::string type, std::string &regist
 		if(MAPPING[i].temp == operand)
 		{
 			registerName = MAPPING[i].riscVreg;
+			return(assembly);
+		}
+	}
+	//check local
+	for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].localVs.size(); j++)
+	{
+		//local variables
+		if(FUNCTIONSLIST[FUNCTIONI].localVs[j].name == operand)
+		{
+			//get address
+			addressText = std::to_string(FUNCTIONSLIST[FUNCTIONI].localVs[j].stackOffset);
+			//write assembly
+			if(type == "int")
+			{
+				assembly = "LW " + registerName + ", " + addressText + "(fp)\n";
+			}
+			if(type == "float")
+			{
+				assembly = "FLW " + registerName + ", " + addressText + "(fp)\n";
+			}
+
+			return(assembly);
+		}
+	}
+	//check params. ik this could go in a function i just want to copy and paste from above and change the word though
+	//it isn't used enough times for me to mess w it
+		for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].parameters.size(); j++)
+	{
+		//local variables
+		if(FUNCTIONSLIST[FUNCTIONI].parameters[j].name == operand)
+		{
+			//get address
+			addressText = std::to_string(FUNCTIONSLIST[FUNCTIONI].parameters[j].stackOffset);
+			//write assembly
+			if(type == "int")
+			{
+				assembly = "LW " + registerName + ", " + addressText + "(fp)\n";
+			}
+			if(type == "float")
+			{
+				assembly = "FLW " + registerName + ", " + addressText + "(fp)\n";
+			}
+
 			return(assembly);
 		}
 	}
@@ -323,6 +473,7 @@ std::vector<Statement> bodyVector(MicroCParser::StatementsContext* statements)
 		ident = nullptr;
 		expr = nullptr;
 		condition = nullptr;
+		MicroCParser::CallsContext* call = nullptr;
 		body.clear();
 		elseBody.clear();
 		
@@ -385,13 +536,61 @@ std::vector<Statement> bodyVector(MicroCParser::StatementsContext* statements)
 			ident = NULL;
 			expr = base->return_stmt()->expr();
 		}
+		//check if function call
+		else if(base->calls() != nullptr)
+		{
+			kind = "call";
+			call = base->calls();
+		}
 	
-		resultVector.push_back({kind, ident, expr, builtExpression, condition, body, elseBody});
+		resultVector.push_back({kind, ident, expr, builtExpression, condition, body, elseBody, call});
 		//move loop forward
 		statements = statements->statements();
 	}
 
 	return(resultVector);
+}
+
+//new func to check params, loc vars, and global vars
+void checkAssignmentStuff(IRInstr& newIR)
+{
+	bool matched = 0;
+	//check local vars
+	for(int j=0; j < FUNCTIONSLIST[FUNCTIONI].localVs.size(); j++)
+	{
+		if(FUNCTIONSLIST[FUNCTIONI].localVs[j].name == newIR.destination)
+		{
+			newIR.type = FUNCTIONSLIST[FUNCTIONI].localVs[j].type;
+			matched = 1;
+			break;
+		}
+	}
+	//check params
+	if(matched == 0)
+	{
+		for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].parameters.size(); j++)
+		{
+			if(FUNCTIONSLIST[FUNCTIONI].parameters[j].name == newIR.destination)
+			{
+				newIR.type = FUNCTIONSLIST[FUNCTIONI].parameters[j].type;
+				matched = 1;
+				break;
+			}
+		}
+	}
+	//check global
+	if(matched == 0)
+	{
+		for(int j = 0; j < SYMBOLTABLE.size(); j++)
+		{
+			if(SYMBOLTABLE[j].name == newIR.destination)
+			{
+				newIR.type = SYMBOLTABLE[j].type;
+				matched = 1;
+				break;
+			}
+		}
+	}
 }
 
 void buildIR(std::vector<Statement> &statements, int &t, int &counter)
@@ -405,33 +604,30 @@ void buildIR(std::vector<Statement> &statements, int &t, int &counter)
 		{
 			newIR.destination = statements[i].ident->getText();
 			newIR.operation = "read";
-			for(int j=0; j < SYMBOLTABLE.size(); j++)
-			{
-				if(SYMBOLTABLE[j].name == newIR.destination)
-				{
-					newIR.type = SYMBOLTABLE[j].type;
-					break;
-				}
-			}
+
+			//vars, global, params
+			checkAssignmentStuff(newIR);
+
 			IR.push_back({newIR.operation, newIR.type, newIR.destination, newIR.operand1, newIR.operand2, ""});
 		}
 		//go through expression
 		else if((statements[i].builtExpression != nullptr))
 		{
 			operand = examineExpression(statements[i].builtExpression, t);
+			//check for call
+			if(statements[i].kind == "call")
+			{
+				//skip 
+				continue;
+			}
 			if(statements[i].kind == "assignment")
 			{
 				newIR.operation = "copy";
 				newIR.destination = statements[i].ident->getText();
 				newIR.operand1 = operand;
-				for(int j=0; j < SYMBOLTABLE.size(); j++)
-				{
-					if(SYMBOLTABLE[j].name == newIR.destination)
-					{
-						newIR.type = SYMBOLTABLE[j].type;
-						break;
-					}
-				}
+				
+				//vars, params, global
+				checkAssignmentStuff(newIR);
 			}
 
 			else if(statements[i].kind == "print")
@@ -579,6 +775,14 @@ int main(int argc, char **argv) {
 
 		while(declarations != nullptr)
 		{
+			if(declarations->proto() != nullptr)
+			{
+				//skip proto
+				declarations = declarations->decls();
+				varDeclaration = declarations->var_decl();
+				strDeclaration = declarations->str_decl();
+				continue;
+			}
 			//get values using ANTLR tree
 			//check if empty
 			if(varDeclaration == nullptr && strDeclaration == nullptr)
@@ -615,12 +819,76 @@ int main(int argc, char **argv) {
 			strDeclaration = declarations->str_decl();
 		}
 		//END OF SYMBOL TABLE CREATION
+
+		//function information start
+		auto* functions = tree->functions();
+		//initialize global function i to 0
+		FUNCTIONI = 0;
+
+		while(functions != nullptr) //while collecting functions still exist
+		{
+			//reinitialize everything every loop
+			std::string name = "";
+			std::string returnT = "";
+			std::vector<Statement> stmts;
+			std::vector<Symbol> localVs;
+			std::vector<Symbol> parameters;
+
+			auto* function = functions->function();
+			name = function->ident()->getText();
+			returnT = function->base_type()->getText();
+
+			stmts = bodyVector(function->statements());
+
+			auto* variable = function->var_decls();
+
+			signed int offset = -4; //reset the offset for each function
+			while(variable != nullptr)
+			{
+				auto* declaration = variable->var_decl();
+
+				if(declaration == nullptr)
+				{
+					break;
+				}
+				localVs.push_back({declaration->ident()->getText(), declaration->base_type()->getText(), 0, "", 1, offset});
+				offset -= 4;
+				variable = variable->var_decls();
+			}
+			
+			auto* parameter = function ->param();
+			offset = 12;
+
+			if(parameter->ident() != nullptr)
+			{
+				parameters.push_back({parameter->ident()->getText(), parameter->base_type()->getText(), 0, "", 1, offset});
+				offset += 4;
+			}
+
+			auto* nextParameter = parameter->param2();
+			//while loop for next param because that is the part that is recursive in my microc
+			while(nextParameter != nullptr)
+			{
+				parameters.push_back({nextParameter->ident()->getText(), nextParameter->base_type()->getText(), 0, "", 1, offset});
+				offset += 4;
+				nextParameter = nextParameter->param2();
+			}
+
+			FUNCTIONSLIST.push_back({name, returnT, stmts, localVs, parameters}); //add function
+
+			//move to next function
+			functions = functions->functions();
+		}
+		//function information end
 		
 		//BEGIN AST
-		STATEMENTTABLE = bodyVector(tree->function()->statements());
 
-		//after collecting info, build AST
-		buildAST(STATEMENTTABLE);
+		//after collecting info, build AST, milestone 4 added loop for all functions
+		for(int i = 0; i < FUNCTIONSLIST.size(); i++)
+		{
+			FUNCTIONI = i;
+			buildAST(FUNCTIONSLIST[i].stmts);
+		}
 		//END AST
 
 		//BEGIN IR
@@ -632,7 +900,25 @@ int main(int argc, char **argv) {
 		std::string riscVdest;
 
 		//move IR into function call so that it can be recursive
-		buildIR(STATEMENTTABLE, t, counter);
+		//iterate through functions
+		for(int i = 0; i < FUNCTIONSLIST.size(); i++)
+		{
+			FUNCTIONI = i;
+
+			//get start
+			IRInstr start, end; //I lowkey didn't know if this format was valid in C++ and tried it and it worked so nice
+			start.operation = "function_start";
+			start.destination = FUNCTIONSLIST[i].name;
+			IR.push_back(start);
+
+			//get the IR for inside the function
+			buildIR(FUNCTIONSLIST[i].stmts, t, counter);
+
+			//get end
+			end.operation = "function_end";
+			end.destination = FUNCTIONSLIST[i].name;
+			IR.push_back(end);
+		}
 		//END IR
 
 		//BEGIN RISC-V
@@ -644,7 +930,12 @@ int main(int argc, char **argv) {
 		}
 		//.text
 
-		fprintf(outputFile, ".section .text\n");
+		//updated from readme
+		fprintf(outputFile, ".section .text\nMV fp, sp\nJR main\nHALT\n\n");
+
+		FILE* finalOutput = outputFile;
+		FILE* functionBody = nullptr;
+
 		for(int i=0; i < IR.size(); i++)
 		{
 			std::string sourceReg = "";
@@ -654,9 +945,203 @@ int main(int argc, char **argv) {
 			//CHECK RETURN FIRST
 			if(IR[i].operation == "return")
 			{
-				fprintf(outputFile, "HALT\n");
+				if(IR[i].type == "float")
+				{
+					sourceReg = "f" + std::to_string(freg++);
+					instruction = "FSW";
+				}
+				else
+				{
+					sourceReg = "t" + std::to_string(treg++);
+					instruction = "SW";
+				}
+
+				//load return
+				sourceText = storeType(IR[i].operand1, IR[i].type, sourceReg);
+				fprintf(outputFile, "%s", sourceText.c_str());
+				//store return
+				fprintf(outputFile, "%s %s, 8(fp)\n", instruction.c_str(), sourceReg.c_str());
+				//jump
+				fprintf(outputFile, "J return_%s\n", FUNCTIONSLIST[FUNCTIONI].name.c_str());
+
 				continue;
 			}
+			//check if function start flag to label a new function block
+			if(IR[i].operation == "function_start")
+			{
+				for(int j = 0; j < FUNCTIONSLIST.size(); j++)
+				{
+					if(FUNCTIONSLIST[j].name == IR[i].destination)
+					{
+						FUNCTIONI = j;
+						break;
+					}
+				}
+
+				//reset for a new function block
+				treg = 0;
+				freg = 0;
+				MAPPING.clear();
+
+				fprintf(outputFile, "%s:\n", IR[i].destination.c_str());
+
+				//old frame ptr
+				fprintf(outputFile, "SW fp, 0(sp)\n");
+				//func frame ptr
+				fprintf(outputFile, "MV fp, sp\n");
+				//make room for frame
+				fprintf(outputFile, "ADDI sp, sp, -4\n");
+				//print space necessary for local variables
+				if((FUNCTIONSLIST[FUNCTIONI].localVs.size() * 4) > 0)
+				{
+					fprintf(outputFile, "ADDI sp, sp, -%d\n", (int)(FUNCTIONSLIST[FUNCTIONI].localVs.size() * 4));
+				}
+
+				functionBody = tmpfile();
+				if(functionBody == nullptr)
+				{
+					fclose(finalOutput);
+					return(1);
+				}
+				outputFile = functionBody;
+
+				continue;
+			}
+			if(IR[i].operation == "function_end")
+			{
+				outputFile = finalOutput;
+				int chr;
+
+				//int reg / float reg
+				for(int j = 0; (j < treg) || (j < freg); j++)
+				{
+					if(j < treg)
+					{
+						fprintf(outputFile, "SW t%d, 0(sp)\n", j);
+						fprintf(outputFile, "ADDI sp, sp, -4\n");
+					}
+					if(j < freg)
+					{
+						fprintf(outputFile, "FSW f%d, 0(sp)\n", j);
+						fprintf(outputFile, "ADDI sp, sp, -4\n");
+					}
+				}
+				//move to beginning
+				fseek(functionBody, 0, SEEK_SET);
+				chr = fgetc(functionBody);
+
+				//go char by char writing output
+				while(chr >- 0)
+				{
+					fputc(chr, outputFile);
+					chr = fgetc(functionBody);
+				}
+				fclose(functionBody);
+				functionBody = nullptr;
+
+				fprintf(outputFile, "return_%s:\n", IR[i].destination.c_str());
+
+				int regcount = treg;
+					
+				if(freg > regcount)
+				{
+					regcount = freg;
+				}
+
+				for(int j = regcount; (j > 0);)
+				{
+					j--;
+
+					if(j < freg)
+					{
+						fprintf(outputFile, "ADDI sp, sp, 4\n");
+						fprintf(outputFile, "FLW f%d, 0(sp)\n", j);
+					}
+
+					if(j < treg)
+					{
+						fprintf(outputFile, "ADDI sp, sp, 4\n");
+						fprintf(outputFile, "LW t%d, 0(sp)\n", j);
+					}
+				}
+					
+				fprintf(outputFile, "MV sp, fp\n");
+				fprintf(outputFile, "LW fp, 0(sp)\n");
+				fprintf(outputFile, "RET\n");
+
+				continue;
+			}
+			//check if function call
+			if(IR[i].operation == "call")
+			{
+				int functionCalled = -1;
+
+				//find the function that was called
+				for(int j = 0; j < FUNCTIONSLIST.size(); j++)
+				{
+					if(FUNCTIONSLIST[j].name == IR[i].operand1)
+					{
+						functionCalled = j;
+						break;
+					}
+				}
+
+				//push
+				for(int j = IR[i].arguments.size(); j > 0;)
+				{
+					j--;
+
+					std::string argType = FUNCTIONSLIST[functionCalled].parameters[j].type;
+
+					if(argType == "float")
+					{
+						sourceReg = "f" + std::to_string(freg++);
+						instruction = "FSW";
+					}
+					else
+					{
+						sourceReg = "t" + std::to_string(treg++);
+						instruction = "SW";
+					}
+
+					sourceText = storeType(IR[i].arguments[j], argType, sourceReg);
+					fprintf(outputFile, "%s", sourceText.c_str());
+					fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), sourceReg.c_str());
+					fprintf(outputFile, "ADDI sp, sp, -4\n");
+				}
+
+				//write assembly for slots
+				fprintf(outputFile, "ADDI sp, sp, -4\n");
+				fprintf(outputFile, "SW ra, 0(sp)\n");
+				fprintf(outputFile, "ADDI sp, sp, -4\n");
+				fprintf(outputFile, "JR %s\n", IR[i].operand1.c_str());
+
+				fprintf(outputFile, "ADDI sp, sp, 4\n");
+				fprintf(outputFile, "LW ra, 0(sp)\n");
+				fprintf(outputFile, "ADDI sp, sp, 4\n");
+
+				if(IR[i].type == "float")
+				{
+					sourceReg = "f" + std::to_string(freg++);
+					instruction = "FLW";
+				}
+				else
+				{
+					sourceReg = "t" + std::to_string(treg++);
+					instruction = "LW";
+				}
+
+				fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), sourceReg.c_str());
+				MAPPING.push_back({IR[i].destination, sourceReg});
+
+				if((IR[i].arguments.size() * 4) > 0)
+				{
+					fprintf(outputFile, "ADDI sp, sp, %d\n", (int)(IR[i].arguments.size() * 4));
+				}
+
+				continue;
+			}
+
 			//milestone 3 additions
 
 			//check start, else, end
@@ -828,22 +1313,76 @@ int main(int argc, char **argv) {
                     {
                         if(IR[i].operation == "read")
                         {
-                            instruction = IR[i].type == "float" ? "GETF" : "GETI";
+                            if(IR[i].type == "float")
+							{
+								instruction = "GETF";
+							}
+							else
+							{
+								instruction = "GETI";
+							}
+							
                             fprintf(outputFile, "%s %s\n", instruction.c_str(), sourceReg.c_str());
                         }
-                        for(int k = 0; k < SYMBOLTABLE.size(); k++)
-                        {
-                            if(SYMBOLTABLE[k].name == IR[i].destination)
-                            {
-                                riscVdest = "t" + std::to_string(treg++);
 
-                                //print vals
-                                fprintf(outputFile, "LA %s, 0x%x\n", riscVdest.c_str(), SYMBOLTABLE[k].address);
-                                instruction = IR[i].type == "float" ? "FSW" : "SW";
-                                fprintf(outputFile, "%s %s, 0(%s)\n", instruction.c_str(), sourceReg.c_str(), riscVdest.c_str());
-                                break;
-                            }
-                        }
+						bool matched = 0;
+						for(int k = 0; k < FUNCTIONSLIST[FUNCTIONI].localVs.size();k++)
+						{
+							if(FUNCTIONSLIST[FUNCTIONI].localVs[k].name == IR[i].destination)
+							{
+								if(IR[i].type == "float")
+								{
+									instruction = "FSW";
+								}
+								else
+								{
+									instruction = "SW";
+								}
+
+								fprintf(outputFile, "%s %s, %d(fp)\n", instruction.c_str(), sourceReg.c_str(), FUNCTIONSLIST[FUNCTIONI].localVs[k].stackOffset);
+								matched = 1;
+								break;
+							}
+						}
+						//param
+						if(matched == 0)
+						{
+							for(int k = 0; k < FUNCTIONSLIST[FUNCTIONI].parameters.size(); k++)
+							{
+								if(FUNCTIONSLIST[FUNCTIONI].parameters[k].name == IR[i].destination)
+								{
+									if(IR[i].type == "float")
+									{
+										instruction = "FSW";
+									}
+									else
+									{
+										instruction = "SW";
+									}
+
+									fprintf(outputFile, "%s %s, %d(fp)\n", instruction.c_str(), sourceReg.c_str(), FUNCTIONSLIST[FUNCTIONI].parameters[k].stackOffset);
+									matched = 1;
+									break;
+								}
+							}
+						}
+						//global
+						if(matched == 0)
+						{
+							for(int k = 0; k < SYMBOLTABLE.size(); k++)
+							{
+								if(SYMBOLTABLE[k].name == IR[i].destination)
+								{
+									riscVdest = "t" + std::to_string(treg++);
+
+									//print vals
+									fprintf(outputFile, "LA %s, 0x%x\n", riscVdest.c_str(), SYMBOLTABLE[k].address);
+									instruction = IR[i].type == "float" ? "FSW" : "SW";
+									fprintf(outputFile, "%s %s, 0(%s)\n", instruction.c_str(), sourceReg.c_str(), riscVdest.c_str());
+									break;
+								}
+							}
+						}
                     }
                     else if(IR[i].operation == "negate")
                     {
@@ -870,6 +1409,7 @@ int main(int argc, char **argv) {
                     }
                 }
             }
+			
 
 			//STRING PRINT
 			else if(IR[i].type == "string" && IR[i].operation == "print")

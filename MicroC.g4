@@ -4,12 +4,14 @@ grammar MicroC;
  
 }
 
-program : decls function;
+//recursive for multiple functions
+program : decls functions ;
 
 /* Declarations */
 decls : var_decl decls
       | str_decl decls
-	 | /* empty */ ;
+	 | /* empty */
+      | proto decls ;
 
 var_decls : var_decl var_decls 
           | /* empty */ ;
@@ -25,7 +27,21 @@ base_type : 'int' | 'float';
 
 /* Functions */
 
-function : 'int' 'main' '(' ')' '{' statements '}' ;
+//changed main to ident and int to type to recognize more functions in milestone 4
+function : base_type ident '('param')' '{' var_decls statements '}' ;
+functions : function | function functions ;
+
+//fun no decls
+proto : base_type ident '(' param ')' ';' ;
+
+//add parameters
+param : /* empty */ | base_type ident | base_type ident',' param2 ;
+//I have to add param2 because it can't be empty if there is one or the comma is wack
+param2: base_type ident | base_type ident',' param2 ;
+
+//add a function call
+calls : ident '(' (/* empty */ | expressions) ')' ;
+expressions : expr | expr ',' expressions ;
 		 		 
 /* Statements */
 		 
@@ -39,7 +55,8 @@ statement : base_stmt ';'
 base_stmt : assign_stmt
           | read_stmt
 		| print_stmt
-		| return_stmt ;
+		| return_stmt
+          |calls ;
 		 
 read_stmt : 'read' '(' ident ')' ;
 
@@ -61,7 +78,8 @@ primary : ident
         | '(' expr ')'
         | unaryminus_expr
         | INT_LITERAL
-        | FLOAT_LITERAL;
+        | FLOAT_LITERAL
+        | calls;
 
 unaryminus_expr : '-' expr ;
 		 
