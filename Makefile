@@ -7,15 +7,15 @@ clean:
 	/bin/rm -rf MicroCParser.cpp MicroCParser.h
 
 #autograder version attempt
-# compiler:
-# 	antlr -Dlanguage=Cpp MicroC.g4
-# 	g++ -std=c++20 -Iantlr4-runtime main.cpp MicroCLexer.cpp MicroCParser.cpp MicroCListener.cpp MicroCBaseListener.cpp \
-# 	-lantlr4-runtime -o compiler
+compiler:
+	antlr -Dlanguage=Cpp MicroC.g4
+	g++ -std=c++20 -Iantlr4-runtime main.cpp MicroCLexer.cpp MicroCParser.cpp MicroCListener.cpp MicroCBaseListener.cpp \
+	-lantlr4-runtime -o compiler
 
 #this version works on mine
-compiler:
-	g++ -std=c++20 -I"/mnt/c/Users/Chel Drew/Downloads/antlr-dist/headers" main.cpp MicroCLexer.cpp MicroCParser.cpp MicroCListener.cpp MicroCBaseListener.cpp \
-	"/mnt/c/Users/Chel Drew/Downloads/antlr-dist/libs/linux/libantlr4-runtime.a" -o compiler
+# compiler:
+# 	g++ -std=c++20 -I"/mnt/c/Users/Chel Drew/Downloads/antlr-dist/headers" main.cpp MicroCLexer.cpp MicroCParser.cpp MicroCListener.cpp MicroCBaseListener.cpp \
+# 	"/mnt/c/Users/Chel Drew/Downloads/antlr-dist/libs/linux/libantlr4-runtime.a" -o compiler
 
 #I made this so I could test fast
 test:
