@@ -1,3 +1,8 @@
+/*
+IF YOU SEE THIS BEFORE IVE GONE BACK AND ORGANIZED I AM CHECKING SUBMISSION GRADE BUT I WANT TO ORGANIZE BETTER
+BECAUSE I DIDNT REALLY CARE ABOUT ORGANIZATION THROUGHOUT IT AND IT IS CHOPPED
+*/
+
 #include <fstream>
 #include "antlr4-runtime.h"
 #include "MicroCLexer.h"
@@ -6,6 +11,8 @@
 #include <cmath>
 #include <string>
 #include <cstdio>
+#include <set>
+#include <cstdlib>
 
 //struct for symbol inside symbol table stored in vector
 struct Symbol {
@@ -73,12 +80,38 @@ struct TempMapping {
 	std::string riscVreg;
 };
 
+struct RegisterInfo {
+	std::string name;
+	std::string value;
+	bool dirty = false; //needs storing
+	bool cannotSpill = false; //needed in current instruction so can't be spilled
+	bool used = false;
+};
+
+//reused same set up as milestone6
+struct BasicBlock {
+	int id;
+	std::vector<IRInstr> instructions;
+	//liveness analysis
+	std::vector<std::set<std::string>> liveBefore;
+	std::vector<std::set<std::string>> liveAfter;
+};
+
+//chose reusable stack slots because that's how I always did it on paper for problem sets
+struct SpillSlot {
+	int stackOffset;
+	std::string value;
+};
+
 struct Function {
 	std::string name;
 	std::string returnT;
 	std::vector<Statement> stmts;
 	std::vector<Symbol> localVs;
 	std::vector<Symbol> parameters;
+	//add basic blocks into functions
+	std::vector<BasicBlock> blocks;
+	std::vector<SpillSlot> spillSlots;
 };
 
 //function declarations
@@ -90,10 +123,666 @@ std::vector<Statement> STATEMENTTABLE;
 std::vector<IRInstr> IR;
 std::vector<TempMapping> MAPPING;
 std::vector<Function> FUNCTIONSLIST;
+std::vector<RegisterInfo> INTREGS;
+std::vector<RegisterInfo> FLOATREGS;
 
 int treg;
 int freg;
 int FUNCTIONI;
+
+void initializeReg()
+{
+	INTREGS.clear();
+	FLOATREGS.clear();
+
+	//skip x0 x1 x2 x8, set rest to empty x and f
+	for(int i = 0; i < 8; i++)
+	{
+		if(i >= 3)
+		{
+			INTREGS.push_back({"x" + std::to_string(i), "", false, false});
+		}
+		FLOATREGS.push_back({"f" + std::to_string(i), "", false, false});
+	}
+}
+
+int getSpillSlot(Function& function, const std::string& value)
+{
+	//check if value is already in a slot
+	for(int i = 0; i < function.spillSlots.size(); i++)
+	{
+		if(function.spillSlots[i].value == value)
+		{
+			return(function.spillSlots[i].stackOffset);
+		}
+	}
+	//use any available slot
+	for(int i = 0; i < function.spillSlots.size(); i++)
+	{
+		if(function.spillSlots[i].value == "")
+		{
+			function.spillSlots[i].value = value;
+			return(function.spillSlots[i].stackOffset);
+		}
+	}
+
+	int slot = function.spillSlots.size();
+	int locC = function.localVs.size();
+	int offset = -4 * (locC + slot + 1);
+
+	function.spillSlots.push_back({offset, value});
+	return(offset);
+}
+
+void markFree(Function& function, const std::string& value)
+{
+	for(int i  = 0; i < function.spillSlots.size(); i++)
+	{
+		if(function.spillSlots[i].value == value)
+		{
+			function.spillSlots[i].value = "";
+			return;
+		}
+	}
+}
+
+/*I adapted logic from milestone6 to fit my compiler so if it looks similar 
+to Krish and Alexia's it was from our milestone6 optimizations*/
+std::vector<BasicBlock> createBlocks(std::vector<IRInstr>&instructions)
+{
+	std::vector<BasicBlock> blocks;
+
+	//from milestone6
+	auto addBlock = [&]() 
+	{
+		int id = blocks.size();
+		blocks.push_back({id, {}});
+		return id;
+	};
+
+	//no block yet
+	int curr = -1;
+
+	for(int i = 0; i < instructions.size(); i++)
+	{
+		std::string op = instructions[i].operation;
+
+		//check if new block, starts with start else end
+		//also check if first instruction
+		if(op == "start" || op == "else" || op == "end" || curr == -1)
+		{
+			//if there is a label add a block
+			curr = addBlock();
+		}
+		
+		blocks[curr].instructions.push_back(instructions[i]);
+
+		//check if need to end current block
+		if(op == "jump" || op == "false" || op == "return")
+		{
+			curr = -1;
+		}
+	}
+	return(blocks);
+}
+
+//logic adapted from getReg() from milestone6 const prop, now returns name not id
+std::string getReg(const IRInstr& instruction)
+{
+	std::string op = instruction.operation;
+	if(op == "+" || op == "-" || op == "*" || op == "/" || op == "negate"
+	|| op == "copy" || op == "read" || op == "call")
+	{
+		return(instruction.destination);
+	}
+
+	return("");
+}
+
+/*added to work alongside getUses() to adapt the function from milestone6 to work with my compiler*/
+bool isName(const std::string& value)
+{
+	//empty string check
+	if(value == "")
+	{
+		return(false);
+	}
+
+	//check if its var/temp
+	return((value[0] == '$' || (value[0] >= 'a') && value[0] <= 'z' || (value[0] >= 'A' && value[0] <= 'Z')));
+}
+
+/*logic adapted from getUses() from milestone6 const prop to use my strings
+collects names read by instr, calls args*/
+std::vector<std::string> getUses(const IRInstr& instruction)
+{
+	std::vector<std::string> uses;
+	std::string op = instruction.operation;
+
+	//check for op that read two
+	if(op == "+" || op == "-" || op == "*" || op == "/" || op == "false")
+	{
+		//check if it matches, then push into use
+		if(isName(instruction.operand1))
+		{
+			uses.push_back(instruction.operand1);
+		}
+		if(isName(instruction.operand2))
+		{
+			uses.push_back(instruction.operand2);
+		}
+	}
+	//check for op that read one
+	else if(op == "negate" || op == "copy" || op == "print" || op == "return")
+	{
+		if(isName(instruction.operand1))
+		{
+			uses.push_back(instruction.operand1);
+		}
+	}
+	//check for special case call
+	else if(op == "call")
+	{
+		for(int i = 0; i < instruction.arguments.size(); i++)
+		{
+			if(isName(instruction.arguments[i]))
+			{
+				uses.push_back(instruction.arguments[i]);
+			}
+		}
+
+		for(int i = 0; i < SYMBOLTABLE.size(); i++)
+		{
+			uses.push_back(SYMBOLTABLE[i].name);
+		}
+	}
+
+	return(uses);
+}
+
+int nextUse(const BasicBlock& block, int current, const std::string& value)
+{
+	int noUse = block.instructions.size();
+	
+	for(int i = current + 1; i < block.instructions.size(); i++)
+	{
+		std::vector<std::string> uses = getUses(block.instructions[i]);
+		//check read
+		for(int j = 0; j < uses.size(); j++)
+		{
+			if(uses[j] == value)
+			{
+				return(i);
+			}
+		}
+		//new def
+		if(getReg(block.instructions[i]) == value)
+		{
+			return(noUse);
+		}
+	}
+	return(noUse);
+}
+
+int findRegister(const std::vector<RegisterInfo>& registers, const std::string& value)
+{
+	if(value == "")
+	{
+		return(-1);
+	}
+	for(int i = 0; i < registers.size(); i++)
+	{
+		if(registers[i].value == value)
+		{
+			return(i);
+		}
+	}
+
+	return(-1);
+}
+
+int selectRegister(const std::vector<RegisterInfo>& registers, const BasicBlock& block, int current, const std::set<std::string>& live)
+{
+	//check for free reg
+	for(int i = 0; i < registers.size(); i++)
+	{
+		//if free and not used, return it as a valid reg loc
+		if(registers[i].cannotSpill == false && registers[i].value == "")
+		{
+			return(i);
+		}
+	}
+	//otherwise, look for reg with dead val (can spill and not used according to liveness)
+	for(int i = 0; i < registers.size(); i++)
+	{
+		if(registers[i].cannotSpill == false && live.count(registers[i].value) == 0)
+		{
+			return(i);
+		}
+	}
+	//if necessary, spill furtherst-use valid reg
+	int selected = -1;
+	int far = -1;
+
+	for(int i = 0; i < registers.size(); i++)
+	{
+		if(registers[i].cannotSpill)
+		{
+			continue;
+		}
+		int nextTry = nextUse(block, current, registers[i].value);
+		if(nextTry > far)
+		{
+			far = nextTry;
+			selected = i;
+		}
+	}
+	return(selected);
+}
+
+//pointer to matching symbol or nullptr for no match
+const Symbol* findsSymbol(const Function& function, const std::string& value)
+{
+	const Symbol* parameterMatch = nullptr;
+	const Symbol* globalMatch = nullptr;
+		
+	for(int i = 0; i < function.localVs.size() || i < function.parameters.size() || i < SYMBOLTABLE.size(); i++)
+	{
+		if(i < function.localVs.size())
+		{
+			if(function.localVs[i].name == value)
+			{
+				return(&function.localVs[i]);
+			}
+		}
+		if(i < function.parameters.size())
+		{
+			if(function.parameters[i].name == value)
+			{
+				parameterMatch = (&function.parameters[i]);
+			}
+		}
+		if(i < SYMBOLTABLE.size())
+		{
+			if(SYMBOLTABLE[i].name == value)
+			{
+				globalMatch = (&SYMBOLTABLE[i]);
+			}
+		}
+	}
+
+	if(parameterMatch != nullptr)
+	{
+		return(parameterMatch);
+	}
+	return(globalMatch);
+}
+
+std::string saveRegister(Function& function, RegisterInfo& reg, const std::string& type, const std::string& addressReg)
+{
+	std::string assembly = "";
+	std::string instruction;
+
+	//empty or not dirty return empty assembly
+	if(reg.value == "" || reg.dirty == false)
+	{
+		return(assembly);
+	}
+	if(type == "float")
+	{
+		instruction = "FSW";
+	}
+	else
+	{
+		instruction = "SW";
+	}
+
+	const Symbol* symbol = findsSymbol(function, reg.value);
+
+	if(symbol != nullptr)
+	{
+		//if local already loc
+		if(symbol->localCheck)
+		{
+			assembly = instruction + " " + reg.name + ", " + std::to_string(symbol->stackOffset) + "(fp)\n";
+		}
+		else
+		{
+			assembly = "LA " + addressReg + ", " + std::to_string(symbol->address) + "\n";
+			assembly += instruction + " " + reg.name + ", 0(" + addressReg + ")\n";
+		}
+	}
+	else
+	{
+		//need spill
+		int offset = getSpillSlot(function, reg.value);
+		assembly = instruction + " " + reg.name + ", " + std::to_string(offset) + "(fp)\n";
+	}
+
+	reg.dirty = false;
+	return(assembly);
+}
+
+std::string emptyReg(Function& function, RegisterInfo& reg, const std::string& type, const std::set<std::string>& live, const std::string& addressReg)
+{
+	std::string assembly = "";
+
+	if(reg.value == "")
+	{
+		return(assembly);
+	}
+
+	if(live.count(reg.value) != 0)
+	{
+		assembly = saveRegister(function, reg, type, addressReg);
+	}
+	else
+	{
+		markFree(function, reg.value);
+	}
+	reg.value = "";
+	reg.dirty = false;
+	reg.cannotSpill = false;
+
+	return(assembly);
+}
+
+//reload temp and empty spill slot to be reused
+std::string reloadT(Function& function, RegisterInfo& reg, const std::string& value, const std::string & type)
+{
+	for(int i = 0; i < function.spillSlots.size(); i++)
+	{
+		if(function.spillSlots[i].value == value)
+		{
+			std::string instruction;
+			if(type == "float")
+			{
+				instruction = "FLW";
+			}
+			else
+			{
+				instruction = "LW";
+			}
+
+			std::string assembly = instruction + " " + reg.name + ", " + std::to_string(function.spillSlots[i].stackOffset) + "(fp)\n";
+
+			markFree(function, value);
+
+			reg.value = value;
+			reg.dirty = true;
+			reg.cannotSpill = true;
+
+			return(assembly);
+		}
+	}
+	//fail if no spill slot exists
+	std::exit(1);
+}
+
+std::string loadReg(Function& function, RegisterInfo& reg, const std::string& value, const std::string& type, const std::string& addressReg)
+{
+	std::string assembly = "";
+	std::string instruction;
+
+	if(isName(value) == false)
+	{
+		if(type == "float")
+		{
+			assembly = "FIMM.S " + reg.name + ", " + value + "\n";
+		}
+		else
+		{
+			assembly = "LI " + reg.name + ", " + value + "\n";
+		}
+	}
+	else
+	{
+		const Symbol* symbol = findsSymbol(function, value);
+		if(symbol == nullptr)
+		{
+			return(reloadT(function, reg, value, type));
+		}
+
+		if(type == "string")
+		{
+			assembly = "LA " + reg.name + ", " + std::to_string(symbol->address) + "\n";
+		}
+		else
+		{
+			if(type == "float")
+			{
+				instruction = "FLW";
+			}
+			else
+			{
+				instruction = "LW";
+			}
+			if(symbol->localCheck)
+			{
+				assembly = instruction + " " + reg.name + ", " + std::to_string(symbol->stackOffset) + "(fp)\n";
+			}
+			else
+			{
+				assembly = "LA " + addressReg + ", " + std::to_string(symbol->address) + "\n";
+				assembly += instruction + " " + reg.name + ", 0(" + addressReg + ")\n";
+			}
+		}
+	}
+	reg.value = value;
+	reg.dirty = false;
+	reg.cannotSpill = true;
+
+	return(assembly);
+}
+
+std::string emptyAdd(Function& function, RegisterInfo& reg, const std::string& type, const BasicBlock& block, int current, const std::set<std::string>& live)
+{
+	const Symbol* symbol = findsSymbol(function, reg.value);
+
+	//dont need address reg
+	if(reg.value == "" || reg.dirty == false || live.count(reg.value) == 0 || symbol == nullptr || symbol->localCheck)
+	{
+		return(emptyReg(function, reg, type, live, ""));
+	}
+
+	std::string assembly = "";
+
+	reg.cannotSpill = true;
+	int addressIndex = selectRegister(INTREGS, block, current, live);
+
+	RegisterInfo& address = INTREGS[addressIndex];
+	address.used = true;
+	const Symbol* addressSymbol = findsSymbol(function, address.value);
+
+	bool dupe = false;
+	int dupeOffset = 0;
+	std::string dupeName = "$addressDupe_" + address.name;
+
+	if(address.dirty && live.count(address.value) != 0 && addressSymbol != nullptr && addressSymbol->localCheck == false)
+	{
+		dupe = true;
+		dupeOffset = getSpillSlot(function, dupeName);
+		assembly += "SW " + address.name + ", " + std::to_string(dupeOffset) + "(fp)\n";
+	}
+	else
+	{
+		//normal
+		assembly += emptyReg(function, address, "int", live, "");
+	}
+	address.cannotSpill = true;
+	//empty originally
+	assembly += emptyReg(function, reg, type, live, address.name);
+
+	//if a dupe was necessary then use it
+	if(dupe)
+	{
+		assembly += "LW " + address.name + ", " + std::to_string(dupeOffset) + "(fp)\n";
+		markFree(function, dupeName);
+	}
+	address.cannotSpill = false;
+	return(assembly);
+}
+
+int getOperand(Function& function, std::vector<RegisterInfo>& registers, const BasicBlock& block, int current, const std::string& value, const std::string& type, std::string& assembly)
+{
+	//reuse val if in reg
+	int index = findRegister(registers, value);
+	if(index != -1)
+	{
+		registers[index].cannotSpill = true;
+		return(index);
+	}
+
+	//choose a reg and keep old value
+	const std::set<std::string>& live = block.liveBefore[current];
+	index = selectRegister(registers, block, current, live);
+	assembly += emptyAdd(function, registers[index], type, block, current, live);
+
+	RegisterInfo& reg = registers[index];
+	reg.used = true;
+	reg.cannotSpill = true;
+
+	const Symbol* symbol = findsSymbol(function, value);
+
+	//float globals need int reg for address
+	if(symbol != nullptr && symbol->localCheck == false && type == "float")
+	{
+		int addressI = selectRegister(INTREGS, block, current, live);
+		assembly += emptyAdd(function, INTREGS[addressI], "int", block, current, live);
+		INTREGS[addressI].cannotSpill = true;
+		assembly += loadReg(function, reg, value, type, INTREGS[addressI].name);
+		INTREGS[addressI].cannotSpill = false;
+		INTREGS[addressI].used = true;
+	}
+	else
+	{
+		assembly += loadReg(function, reg, value, type, reg.name);
+	}
+
+	return(index);
+}
+
+int getDestination(Function& function, std::vector<RegisterInfo>& registers, const BasicBlock& block, int current, const std::string& value, const std::string& type, std::string& assembly)
+{
+	//reuse reg with this dest
+	int index = findRegister(registers, value);
+	//if DNE
+	if(index == -1)
+	{
+		//keep values
+		const std::set<std::string>& live = block.liveAfter[current];
+
+		index = selectRegister(registers, block, current, live);
+		assembly += emptyAdd(function, registers[index], type, block, current, live);
+	}
+
+	markFree(function, value);
+
+	registers[index].value = value;
+	registers[index].dirty = true;
+	registers[index].cannotSpill = true;
+	registers[index].used = true;
+
+	return(index);
+}
+
+void finishInstruct(Function& function, std::vector<RegisterInfo>& registers, const std::set<std::string>& liveAfter)
+{
+	for(int i = 0; i < registers.size() || i < function.spillSlots.size(); i++)
+	{
+		if(i < registers.size())
+		{
+			registers[i].cannotSpill = false;
+
+			if(registers[i].value != "" && liveAfter.count(registers[i].value) == 0)
+			{
+				markFree(function, registers[i].value);
+
+				registers[i].value = "";
+				registers[i].dirty = false;
+			}
+		}
+		if(i < function.spillSlots.size())
+		{
+			if(function.spillSlots[i].value != "" && liveAfter.count(function.spillSlots[i].value) == 0)
+			{
+				function.spillSlots[i].value = "";
+			}
+		}
+	}
+}
+
+/*backward liveness analysis adapted from milestone6 dce but records liveness instead
+of deleting instructions and matches my milestone4 setup*/
+void livenessAnalysis(Function& function)
+{
+	for(int blockI = 0; blockI < function.blocks.size(); blockI++)
+	{
+		BasicBlock& block = function.blocks[blockI];
+		std::set<std::string> live;
+
+		//globals, params, local vars live at exit (conservative)
+		for(int i = 0; (i < SYMBOLTABLE.size() || i < function.localVs.size() || i < function.parameters.size()); i++)
+		{
+			if(i < SYMBOLTABLE.size())
+			{
+				live.insert(SYMBOLTABLE[i].name);
+			}
+			if(i < function.localVs.size())
+			{
+				live.insert(function.localVs[i].name);
+			}
+			if(i < function.parameters.size())
+			{
+				live.insert(function.parameters[i].name);
+			}
+		}
+
+		//cross-block conservation from DCE mile6
+		for(int other = 0; other < function.blocks.size(); other++)
+		{
+			if(other == blockI)
+			{
+				continue;
+			}
+			for(int i = 0; i < function.blocks[other].instructions.size(); i++)
+			{
+				std::vector<std::string> uses = getUses(function.blocks[other].instructions[i]);
+
+				for(int j = 0; j < uses.size(); j++)
+				{
+					live.insert(uses[j]);
+				}
+			}
+		}
+
+		block.liveBefore.resize(block.instructions.size());
+		block.liveAfter.resize(block.instructions.size());
+
+		//backwards analysis
+		for(int i = block.instructions.size(); i > 0;)
+		{
+			i--;
+
+			block.liveAfter[i] = live;
+
+			//remove the def
+			std::string checkDefined = getReg(block.instructions[i]);
+			if(checkDefined != "")
+			{
+				live.erase(checkDefined);
+			}
+
+			//does stay live before this instruction
+			std::vector<std::string> uses = getUses(block.instructions[i]);
+			for(int j = 0; j < uses.size(); j++)
+			{
+				live.insert(uses[j]);
+			}
+			block.liveBefore[i] = live;
+		}
+	}
+}
 
 //I originally wrote this inside primaryHelper needed to reuse in buildAST so moved it out
 ExpressionNode* callsHelper(MicroCParser::CallsContext* call)
@@ -414,37 +1103,33 @@ std::string storeType(std::string operand, std::string type, std::string &regist
 	return(assembly);
 }
 
-std::string printText(int i, std::string opp, FILE* outputFile, int type)
+//change from milestone4
+std::string printText(int i, std::string opp, FILE* outputFile, int type, const BasicBlock& block, int current)
 {
-	std::string tempName1;
-	std::string tempName2;
-	std::string tempNameD;
-	//integer
-	if(type == 1)
-	{
-		tempName1 = "t" + std::to_string(treg);
-		tempName2 = "t" + std::to_string(treg+1);
-		tempNameD = "t" + std::to_string(treg+2);
+	Function& function = FUNCTIONSLIST[FUNCTIONI];
+	std::string assembly = "";
 
-		treg += 3;
-	}
-	else
-	{
-		tempName1 = "f" + std::to_string(freg);
-		tempName2 = "f" + std::to_string(freg+1);
-		tempNameD = "f" + std::to_string(freg+2);
+	std::vector<RegisterInfo>* registers = &INTREGS;
 
-		freg += 3;
+	if(type == 0)
+	{
+		registers = &FLOATREGS;
 	}
 
-	std::string store1 = storeType(IR[i].operand1, IR[i].type, tempName1);
-	std::string store2 = storeType(IR[i].operand2, IR[i].type, tempName2);
+	//get right, left, and dest
+	int left = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+	int right = getOperand(function, *registers, block, current, IR[i].operand2, IR[i].type, assembly);
+	int destination = getDestination(function, *registers, block, current, IR[i].destination, IR[i].type, assembly);
 
-	fprintf(outputFile, "%s", store1.c_str());
-	fprintf(outputFile, "%s", store2.c_str());
-	fprintf(outputFile, "%s %s, %s, %s\n", opp.c_str(), tempNameD.c_str(), tempName1.c_str(), tempName2.c_str());
+	fprintf(outputFile, "%s", assembly.c_str());
+	fprintf(outputFile, "%s %s, %s, %s\n", opp.c_str(), (*registers)[destination].name.c_str(), (*registers)[left].name.c_str(),
+	(*registers)[right].name.c_str());
 
-	return(tempNameD);
+	std::string result = (*registers)[destination].name;
+	finishInstruct(function, INTREGS, block.liveAfter[current]);
+	finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+
+	return(result);
 }
 
 std::vector<Statement> bodyVector(MicroCParser::StatementsContext* statements)
@@ -912,7 +1597,21 @@ int main(int argc, char **argv) {
 			IR.push_back(start);
 
 			//get the IR for inside the function
+			//UPDATED FOR MILESTONE5 TO HAVE BASIC BLOCKS
+			int beginning = IR.size();
 			buildIR(FUNCTIONSLIST[i].stmts, t, counter);
+			std::vector<IRInstr> functionInstr;
+
+			//combines milestone6 logic with my compiler
+			for(int j = beginning; j < IR.size(); j++)
+			{
+				functionInstr.push_back(IR[j]);
+			}
+
+			//call logic from milestone6
+			FUNCTIONSLIST[i].blocks = createBlocks(functionInstr);
+			//call liveness
+			livenessAnalysis(FUNCTIONSLIST[i]);
 
 			//get end
 			end.operation = "function_end";
@@ -935,6 +1634,7 @@ int main(int argc, char **argv) {
 
 		FILE* finalOutput = outputFile;
 		FILE* functionBody = nullptr;
+		int functionBeginning = 0;
 
 		for(int i=0; i < IR.size(); i++)
 		{
@@ -942,30 +1642,7 @@ int main(int argc, char **argv) {
 			std::string sourceText = "";
             std::string instruction = "";
 
-			//CHECK RETURN FIRST
-			if(IR[i].operation == "return")
-			{
-				if(IR[i].type == "float")
-				{
-					sourceReg = "f" + std::to_string(freg++);
-					instruction = "FSW";
-				}
-				else
-				{
-					sourceReg = "t" + std::to_string(treg++);
-					instruction = "SW";
-				}
-
-				//load return
-				sourceText = storeType(IR[i].operand1, IR[i].type, sourceReg);
-				fprintf(outputFile, "%s", sourceText.c_str());
-				//store return
-				fprintf(outputFile, "%s %s, 8(fp)\n", instruction.c_str(), sourceReg.c_str());
-				//jump
-				fprintf(outputFile, "J return_%s\n", FUNCTIONSLIST[FUNCTIONI].name.c_str());
-
-				continue;
-			}
+			
 			//check if function start flag to label a new function block
 			if(IR[i].operation == "function_start")
 			{
@@ -982,6 +1659,8 @@ int main(int argc, char **argv) {
 				treg = 0;
 				freg = 0;
 				MAPPING.clear();
+				initializeReg();
+				FUNCTIONSLIST[FUNCTIONI].spillSlots.clear();
 
 				fprintf(outputFile, "%s:\n", IR[i].destination.c_str());
 
@@ -1005,24 +1684,32 @@ int main(int argc, char **argv) {
 				}
 				outputFile = functionBody;
 
+				functionBeginning = i + 1;
+
 				continue;
 			}
 			if(IR[i].operation == "function_end")
 			{
 				outputFile = finalOutput;
 				int chr;
+				int spillSpace = FUNCTIONSLIST[FUNCTIONI].spillSlots.size() * 4;
+				
+				if(spillSpace > 0)
+				{
+					fprintf(outputFile, "ADDI sp, sp, -%d\n", spillSpace);
+				}
 
 				//int reg / float reg
-				for(int j = 0; (j < treg) || (j < freg); j++)
+				for(int j = 0; (j < INTREGS.size()) || (j < FLOATREGS.size()); j++)
 				{
-					if(j < treg)
+					if(j < INTREGS.size() && INTREGS[j].used)
 					{
-						fprintf(outputFile, "SW t%d, 0(sp)\n", j);
+						fprintf(outputFile, "SW %s, 0(sp)\n", INTREGS[j].name.c_str());
 						fprintf(outputFile, "ADDI sp, sp, -4\n");
 					}
-					if(j < freg)
+					if(j < FLOATREGS.size() && FLOATREGS[j].used)
 					{
-						fprintf(outputFile, "FSW f%d, 0(sp)\n", j);
+						fprintf(outputFile, "FSW %s, 0(sp)\n", FLOATREGS[j].name.c_str());
 						fprintf(outputFile, "ADDI sp, sp, -4\n");
 					}
 				}
@@ -1031,7 +1718,7 @@ int main(int argc, char **argv) {
 				chr = fgetc(functionBody);
 
 				//go char by char writing output
-				while(chr >- 0)
+				while(chr >= 0)
 				{
 					fputc(chr, outputFile);
 					chr = fgetc(functionBody);
@@ -1041,27 +1728,25 @@ int main(int argc, char **argv) {
 
 				fprintf(outputFile, "return_%s:\n", IR[i].destination.c_str());
 
-				int regcount = treg;
-					
-				if(freg > regcount)
-				{
-					regcount = freg;
-				}
+				int regcount = INTREGS.size();
 
-				for(int j = regcount; (j > 0);)
+				if(FLOATREGS.size() > regcount)
+				{
+					regcount = FLOATREGS.size();
+				}
+				for(int j = regcount; j > 0;)
 				{
 					j--;
 
-					if(j < freg)
+					if(j < FLOATREGS.size() && FLOATREGS[j].used)
 					{
 						fprintf(outputFile, "ADDI sp, sp, 4\n");
-						fprintf(outputFile, "FLW f%d, 0(sp)\n", j);
+						fprintf(outputFile, "FLW %s, 0(sp)\n", FLOATREGS[j].name.c_str());
 					}
-
-					if(j < treg)
+					if(j < INTREGS.size() && INTREGS[j].used)
 					{
 						fprintf(outputFile, "ADDI sp, sp, 4\n");
-						fprintf(outputFile, "LW t%d, 0(sp)\n", j);
+						fprintf(outputFile, "LW %s, 0(sp)\n", INTREGS[j].name.c_str());
 					}
 				}
 					
@@ -1071,7 +1756,61 @@ int main(int argc, char **argv) {
 
 				continue;
 			}
-			//check if function call
+			//locate current instruction within basic block
+			Function& function = FUNCTIONSLIST[FUNCTIONI];
+			int current = i - functionBeginning;
+			int blockI = 0;
+
+			while(current >= function.blocks[blockI].instructions.size())
+			{
+				current -= function.blocks[blockI].instructions.size();
+				blockI++;
+			}
+
+			BasicBlock& block = function.blocks[blockI];
+
+			if(IR[i].operation == "return")
+			{
+				std::vector<RegisterInfo>* registers = &INTREGS;
+				instruction = "SW";
+
+				if(IR[i].type == "float")
+				{
+					registers = &FLOATREGS;
+					instruction = "FSW";
+				}
+
+				std::string assembly = "";
+
+				int source = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+				fprintf(outputFile, "%s", assembly.c_str());
+				fprintf(outputFile, "%s %s, 8(fp)\n", instruction.c_str(), (*registers)[source].name.c_str());
+
+				const std::set<std::string>& live = block.liveAfter[current];
+
+				finishInstruct(function, INTREGS, live);
+				finishInstruct(function, FLOATREGS, live);
+
+				assembly = "";
+
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
+					{
+						assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
+					}
+					if(j < FLOATREGS.size())
+					{
+						assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+					}
+				}
+
+				fprintf(outputFile, "%s", assembly.c_str());
+				fprintf(outputFile, "J return_%s\n", function.name.c_str());
+
+				continue;
+			}
+
 			if(IR[i].operation == "call")
 			{
 				int functionCalled = -1;
@@ -1092,23 +1831,52 @@ int main(int argc, char **argv) {
 					j--;
 
 					std::string argType = FUNCTIONSLIST[functionCalled].parameters[j].type;
-
+					std::vector<RegisterInfo>* registers = &INTREGS;
+					instruction = "SW";
+					
 					if(argType == "float")
 					{
-						sourceReg = "f" + std::to_string(freg++);
+						registers = &FLOATREGS;
 						instruction = "FSW";
 					}
-					else
+
+					std::string assembly = "";
+					int source = getOperand(function, *registers, block, current, IR[i].arguments[j], argType, assembly);
+
+					fprintf(outputFile, "%s", assembly.c_str());
+					fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), (*registers)[source].name.c_str());
+					fprintf(outputFile, "ADDI sp, sp, -4\n");
+
+					(*registers)[source].cannotSpill = false;
+				}
+
+				//save dirty globals discard reg
+				std::string globalStores = "";
+				const std::set<std::string>& callLive = block.liveBefore[current];
+
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
 					{
-						sourceReg = "t" + std::to_string(treg++);
-						instruction = "SW";
+						const Symbol*symbol = findsSymbol(function, INTREGS[j].value);
+						if(symbol != nullptr && symbol->localCheck == false)
+						{
+							globalStores += emptyAdd(function, INTREGS[j], "int", block, current, callLive);
+						}
 					}
 
-					sourceText = storeType(IR[i].arguments[j], argType, sourceReg);
-					fprintf(outputFile, "%s", sourceText.c_str());
-					fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), sourceReg.c_str());
-					fprintf(outputFile, "ADDI sp, sp, -4\n");
+					if(j < FLOATREGS.size())
+					{
+						const Symbol* symbol = findsSymbol(function, FLOATREGS[j].value);
+
+						if(symbol != nullptr && symbol->localCheck == false)
+						{
+							globalStores += emptyAdd(function, FLOATREGS[j], "float", block, current, callLive);
+						}
+					}
 				}
+
+				fprintf(outputFile, "%s", globalStores.c_str());
 
 				//write assembly for slots
 				fprintf(outputFile, "ADDI sp, sp, -4\n");
@@ -1120,26 +1888,28 @@ int main(int argc, char **argv) {
 				fprintf(outputFile, "LW ra, 0(sp)\n");
 				fprintf(outputFile, "ADDI sp, sp, 4\n");
 
+				std::vector<RegisterInfo>* resultRegisters = &INTREGS;
+				instruction = "LW";
+
 				if(IR[i].type == "float")
 				{
-					sourceReg = "f" + std::to_string(freg++);
+					resultRegisters = &FLOATREGS;
 					instruction = "FLW";
 				}
-				else
-				{
-					sourceReg = "t" + std::to_string(treg++);
-					instruction = "LW";
-				}
 
-				fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), sourceReg.c_str());
-				MAPPING.push_back({IR[i].destination, sourceReg});
+				std::string resultAssembly = "";
+				int destination = getDestination(function, *resultRegisters, block, current, IR[i].destination, IR[i].type, resultAssembly);
+
+				fprintf(outputFile, "%s", resultAssembly.c_str());
+				fprintf(outputFile, "%s %s, 0(sp)\n", instruction.c_str(), (*resultRegisters)[destination].name.c_str());
 
 				if((IR[i].arguments.size() * 4) > 0)
 				{
 					fprintf(outputFile, "ADDI sp, sp, %d\n", (int)(IR[i].arguments.size() * 4));
 				}
 
-				continue;
+				finishInstruct(function, INTREGS, block.liveAfter[current]);
+				finishInstruct(function, FLOATREGS, block.liveAfter[current]);
 			}
 
 			//milestone 3 additions
@@ -1152,8 +1922,27 @@ int main(int argc, char **argv) {
 			//check jump
 			else if(IR[i].operation == "jump")
 			{
+				std::string assembly = "";
+				const std::set<std::string>& live = block.liveAfter[current];
+
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
+					{
+						assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
+					}
+					if(j < FLOATREGS.size())
+					{
+						assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+					}
+				}
+				fprintf(outputFile, "%s", assembly.c_str());
 				fprintf(outputFile, "J %s\n", IR[i].destination.c_str());
+
+				finishInstruct(function, INTREGS, live);
+				finishInstruct(function, FLOATREGS, live);
 			}
+
 			//check false
 			else if(IR[i].operation == "false")
 			{
@@ -1165,27 +1954,24 @@ int main(int argc, char **argv) {
 				std::string fourth = ""; //fourth thing printed in float
 
 				std::string reg2;
-				std::string sourceText2;
+				std::string assembly = "";
+				std::vector<RegisterInfo>* registers = &INTREGS;
 
-				if(IR[i].type == "int")
+				if(IR[i].type == "float")
 				{
-					sourceReg = "t" + std::to_string(treg++);
-					reg2 = "t" + std::to_string(treg++);
-				}
-				else
-				{
-					sourceReg = "f" + std::to_string(freg++);
-					reg2 = "f" + std::to_string(freg++);
+					registers = &FLOATREGS;
 				}
 
-				sourceText = storeType(IR[i].operand1, IR[i].type, sourceReg);
-				sourceText2 = storeType(IR[i].operand2, IR[i].type, reg2);
+				int left = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+				int right = getOperand(function, *registers, block, current, IR[i].operand2, IR[i].type, assembly);
+
+				sourceReg = (*registers)[left].name;
+				reg2 = (*registers)[right].name;
 
 				//get comparisons
 				if(IR[i].comparison == "<")
 				{
 					printOp = "BGE";
-
 					fprintOp = "FLT.S";
 					bf = "BEQ";
 					third = sourceReg;
@@ -1238,10 +2024,47 @@ int main(int argc, char **argv) {
 				}
 				
 				//printing
-				std::string resultReg = "t" + std::to_string(treg++);
-				
-				fprintf(outputFile, "%s", sourceText.c_str());
-				fprintf(outputFile, "%s", sourceText2.c_str());
+				std::string resultReg = "";
+
+				if(IR[i].type == "float")
+				{
+					const std::set<std::string>& live = block.liveAfter[current];
+					int result = selectRegister(INTREGS, block, current, live);
+
+					assembly += emptyAdd(function, INTREGS[result], "int", block, current, live);
+					INTREGS[result].cannotSpill = true;
+					INTREGS[result].used = true;
+					
+					resultReg = INTREGS[result].name;
+
+					fprintf(outputFile, "%s", assembly.c_str());
+
+					fprintf(outputFile, "%s %s, %s, %s\n", fprintOp.c_str(), resultReg.c_str(), third.c_str(), fourth.c_str());
+				}
+				else
+				{
+					fprintf(outputFile, "%s", assembly.c_str());
+				}
+
+				assembly = "";
+				const std::set<std::string>& live = block.liveAfter[current];
+
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
+					{
+						bool wasLocked = INTREGS[j].cannotSpill;
+						assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
+						INTREGS[j].cannotSpill = wasLocked;
+					}
+					if(j < FLOATREGS.size())
+					{
+						bool wasLocked = FLOATREGS[j].cannotSpill;
+						assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+						FLOATREGS[j].cannotSpill = wasLocked;
+					}
+				}
+				fprintf(outputFile, "%s", assembly.c_str());
 
 				if(IR[i].type == "int")
 				{
@@ -1249,9 +2072,11 @@ int main(int argc, char **argv) {
 				}
 				else
 				{
-					fprintf(outputFile, "%s %s, %s, %s\n", fprintOp.c_str(), resultReg.c_str(), third.c_str(), fourth.c_str());
 					fprintf(outputFile, "%s %s, x0, %s\n", bf.c_str(), resultReg.c_str(), IR[i].destination.c_str());
 				}
+
+				finishInstruct(function, INTREGS, live);
+				finishInstruct(function, FLOATREGS, live);
 			}
 
 			//get operation
@@ -1261,6 +2086,7 @@ int main(int argc, char **argv) {
             if(IR[i].type == "float" || IR[i].type == "int")
             {
 				std::string operation = "";
+
 				if(IR[i].operation == "+")
 				{
 					operation = "ADD";
@@ -1282,148 +2108,158 @@ int main(int argc, char **argv) {
                     if(IR[i].type == "float")
                     {
                         operation = "F" + operation + ".S";
-                        riscVdest = printText(i, operation, outputFile, 0);
+                        riscVdest = printText(i, operation, outputFile, 0, block, current);
                     }
                     else if(IR[i].type == "int")
                     {
-                        riscVdest = printText(i, operation, outputFile, 1);
+                        riscVdest = printText(i, operation, outputFile, 1, block, current);
                     }
                     //mapping
                     MAPPING.push_back({IR[i].destination, riscVdest});
                 }
-                else if(IR[i].operation == "copy" || IR[i].operation == "negate" || IR[i].operation == "print" || IR[i].operation == "read")
-                {
-                    //source val register
-                    if(IR[i].type == "int")
-                    {
-                        sourceReg = "t" + std::to_string(treg++);
-                    }
-                    else if(IR[i].type == "float")
-                    {
-                        sourceReg = "f" + std::to_string(freg++);
-                    }
+				else if(IR[i].operation == "copy")
+				{
+					std::vector<RegisterInfo>* registers = &INTREGS;
+					instruction = "MV";
 
-                    if(IR[i].operation != "read")
-                    {
-                        sourceText = storeType(IR[i].operand1, IR[i].type, sourceReg);
-                        fprintf(outputFile, "%s", sourceText.c_str());
-                    }
+					if(IR[i].type == "float")
+					{
+						registers = &FLOATREGS;
+						instruction = "FMV.S";
+					}
 
-                    if(IR[i].operation == "copy" || IR[i].operation == "read")
-                    {
-                        if(IR[i].operation == "read")
-                        {
-                            if(IR[i].type == "float")
-							{
-								instruction = "GETF";
-							}
-							else
-							{
-								instruction = "GETI";
-							}
-							
-                            fprintf(outputFile, "%s %s\n", instruction.c_str(), sourceReg.c_str());
-                        }
+					std::string assembly = "";
 
-						bool matched = 0;
-						for(int k = 0; k < FUNCTIONSLIST[FUNCTIONI].localVs.size();k++)
+					int source = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+					int oldDestination = findRegister(*registers, IR[i].destination);
+
+					if(oldDestination != -1 && oldDestination != source)
+					{
+						(*registers)[oldDestination].value = "";
+						(*registers)[oldDestination].dirty = false;
+						(*registers)[oldDestination].cannotSpill = false;
+					}
+
+					markFree(function, IR[i].destination);
+					if(block.liveAfter[current].count(IR[i].operand1) == 0)
+					{
+						//dead
+						markFree(function, IR[i].operand1);
+						(*registers)[source].value = IR[i].destination;
+						(*registers)[source].dirty = true;
+					}
+					else
+					{
+						//live
+						int destination = getDestination(function, *registers, block, current, IR[i].destination, IR[i].type, assembly);
+						
+						if(destination != source)
 						{
-							if(FUNCTIONSLIST[FUNCTIONI].localVs[k].name == IR[i].destination)
-							{
-								if(IR[i].type == "float")
-								{
-									instruction = "FSW";
-								}
-								else
-								{
-									instruction = "SW";
-								}
-
-								fprintf(outputFile, "%s %s, %d(fp)\n", instruction.c_str(), sourceReg.c_str(), FUNCTIONSLIST[FUNCTIONI].localVs[k].stackOffset);
-								matched = 1;
-								break;
-							}
+							assembly += instruction + " " + (*registers)[destination].name + ", " + (*registers)[source].name + "\n";
 						}
-						//param
-						if(matched == 0)
-						{
-							for(int k = 0; k < FUNCTIONSLIST[FUNCTIONI].parameters.size(); k++)
-							{
-								if(FUNCTIONSLIST[FUNCTIONI].parameters[k].name == IR[i].destination)
-								{
-									if(IR[i].type == "float")
-									{
-										instruction = "FSW";
-									}
-									else
-									{
-										instruction = "SW";
-									}
+					}
 
-									fprintf(outputFile, "%s %s, %d(fp)\n", instruction.c_str(), sourceReg.c_str(), FUNCTIONSLIST[FUNCTIONI].parameters[k].stackOffset);
-									matched = 1;
-									break;
-								}
-							}
-						}
-						//global
-						if(matched == 0)
-						{
-							for(int k = 0; k < SYMBOLTABLE.size(); k++)
-							{
-								if(SYMBOLTABLE[k].name == IR[i].destination)
-								{
-									riscVdest = "t" + std::to_string(treg++);
+					fprintf(outputFile, "%s", assembly.c_str());
+					finishInstruct(function, INTREGS, block.liveAfter[current]);
+					finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+				}
+				else if(IR[i].operation == "read")
+				{
+					std::vector<RegisterInfo>* registers = &INTREGS;
+					instruction = "GETI";
 
-									//print vals
-									fprintf(outputFile, "LA %s, 0x%x\n", riscVdest.c_str(), SYMBOLTABLE[k].address);
-									instruction = IR[i].type == "float" ? "FSW" : "SW";
-									fprintf(outputFile, "%s %s, 0(%s)\n", instruction.c_str(), sourceReg.c_str(), riscVdest.c_str());
-									break;
-								}
-							}
-						}
-                    }
-                    else if(IR[i].operation == "negate")
-                    {
-                        if(IR[i].type == "int")
-                        {
-                            riscVdest = "t" + std::to_string(treg++);
-                            fprintf(outputFile, "SUB %s, x0, %s\n", riscVdest.c_str(), sourceReg.c_str());
-                            MAPPING.push_back({IR[i].destination, riscVdest});
-                        }
-                        else
-                        {
-                            std::string minusOneReg = "f" + std::to_string(freg++);
-                            riscVdest = "f" + std::to_string(freg++);
-                            fprintf(outputFile, "FIMM.S %s, -1.0\n", minusOneReg.c_str());
-                            fprintf(outputFile, "FMUL.S %s, %s, %s\n", riscVdest.c_str(), sourceReg.c_str(), minusOneReg.c_str());
+					if(IR[i].type == "float")
+					{
+						registers = &FLOATREGS;
+						instruction = "GETF";
+					}
+					std::string assembly = "";
 
-                            MAPPING.push_back({IR[i].destination, riscVdest});
-                        }
-                    }
-                    else if(IR[i].operation == "print")
-                    {
-                        instruction = IR[i].type == "float" ? "PUTF" : "PUTI";
-                        fprintf(outputFile, "%s %s\n", instruction.c_str(), sourceReg.c_str());
-                    }
-                }
+					int destination = getDestination(function, *registers, block, current, IR[i].destination, IR[i].type, assembly);
+
+					fprintf(outputFile, "%s", assembly.c_str());
+					fprintf(outputFile, "%s %s\n", instruction.c_str(), (*registers)[destination].name.c_str());
+
+					finishInstruct(function, INTREGS, block.liveAfter[current]);
+					finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+				}
+                else if(IR[i].operation == "negate")
+				{
+					std::vector<RegisterInfo>* registers = &INTREGS;
+					if(IR[i].type == "float")
+					{
+						registers = &FLOATREGS;
+					}
+					std::string assembly = "";
+
+					int source = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+					int destination = getDestination(function, *registers, block, current, IR[i].destination, IR[i].type, assembly);
+
+					fprintf(outputFile, "%s", assembly.c_str());
+
+					if(IR[i].type == "float")
+					{
+						fprintf(outputFile, "FNEG.S %s, %s\n", (*registers)[destination].name.c_str(), (*registers)[source].name.c_str());
+					}
+					else
+					{
+						fprintf(outputFile, "SUB %s, x0, %s\n", (*registers)[destination].name.c_str(), (*registers)[source].name.c_str());
+					}
+					finishInstruct(function, INTREGS, block.liveAfter[current]);
+					finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+				}
+				else if(IR[i].operation == "print")
+				{
+					std::vector<RegisterInfo>* registers = &INTREGS;
+					instruction = "PUTI";
+					if(IR[i].type == "float")
+					{
+						registers = &FLOATREGS;
+						instruction = "PUTF";
+					}
+
+					std::string assembly = "";
+					int source = getOperand(function, *registers, block, current, IR[i].operand1, IR[i].type, assembly);
+					fprintf(outputFile, "%s", assembly.c_str());
+					fprintf(outputFile, "%s %s\n", instruction.c_str(), (*registers)[source].name.c_str());
+
+					finishInstruct(function, INTREGS, block.liveAfter[current]);
+					finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+				}
             }
-			
-
 			//STRING PRINT
 			else if(IR[i].type == "string" && IR[i].operation == "print")
 			{
-				for(int k = 0; k < SYMBOLTABLE.size(); k++)
-                {
-                    if(SYMBOLTABLE[k].name == IR[i].operand1)
-                    {
-                    	riscVdest = "t" + std::to_string(treg++);
-						fprintf(outputFile, "LA %s, 0x%x\n", riscVdest.c_str(), SYMBOLTABLE[k].address);
-						fprintf(outputFile, "PUTS %s\n", riscVdest.c_str());
-						break;
-                    }
-                }
+				std::string assembly = "";
+
+				int source = getOperand(function, INTREGS, block, current, IR[i].operand1, "string", assembly);
+				fprintf(outputFile, "%s", assembly.c_str());
+				fprintf(outputFile, "PUTS %s\n", INTREGS[source].name.c_str());
+
+				finishInstruct(function, INTREGS, block.liveAfter[current]);
+				finishInstruct(function, FLOATREGS, block.liveAfter[current]);
+			}
+			//preserve values before going to another block
+			//check if it follows through to next block
+			bool checkOp = (IR[i].operation != "false" && IR[i].operation != "jump" && IR[i].operation != "return");
+			
+			if(current + 1 == block.instructions.size() && checkOp)
+			{
+				std::string assembly = "";
+				const std::set<std::string>& live= block.liveAfter[current];
+
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
+					{
+						assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
+					}
+					if(j < FLOATREGS.size())
+					{
+						assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+					}
+				}
+				fprintf(outputFile, "%s", assembly.c_str());
 			}
 		}
 
