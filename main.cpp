@@ -1,7 +1,5 @@
-/*
-IF YOU SEE THIS BEFORE IVE GONE BACK AND ORGANIZED I AM CHECKING SUBMISSION GRADE BUT I WANT TO ORGANIZE BETTER
-BECAUSE I DIDNT REALLY CARE ABOUT ORGANIZATION THROUGHOUT IT AND IT IS CHOPPED
-*/
+/*I am sorry this is so ugly and I ended up changing things like mapping and I just left it in there anyways... There
+is probably lots of unused stuff and also bad organization*/
 
 #include <fstream>
 #include "antlr4-runtime.h"
@@ -119,7 +117,6 @@ ExpressionNode* treeHelper(MicroCParser::ExprContext* statement);
 
 //global table variables
 std::vector<Symbol> SYMBOLTABLE;
-std::vector<Statement> STATEMENTTABLE;
 std::vector<IRInstr> IR;
 std::vector<TempMapping> MAPPING;
 std::vector<Function> FUNCTIONSLIST;
@@ -1074,94 +1071,6 @@ std::string examineExpression(ExpressionNode* expression, int &t)
 
 	IR.push_back({i});
 	return(tempName);
-}
-
-std::string storeType(std::string operand, std::string type, std::string &registerName)
-{
-	std::string assembly = "";
-	std::string addressRegister = "";
-	std::string addressText = "";
-
-	for(int i = 0; i < MAPPING.size(); i++)
-	{
-		if(MAPPING[i].temp == operand)
-		{
-			registerName = MAPPING[i].riscVreg;
-			return(assembly);
-		}
-	}
-	//check local
-	for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].localVs.size(); j++)
-	{
-		//local variables
-		if(FUNCTIONSLIST[FUNCTIONI].localVs[j].name == operand)
-		{
-			//get address
-			addressText = std::to_string(FUNCTIONSLIST[FUNCTIONI].localVs[j].stackOffset);
-			//write assembly
-			if(type == "int")
-			{
-				assembly = "LW " + registerName + ", " + addressText + "(fp)\n";
-			}
-			if(type == "float")
-			{
-				assembly = "FLW " + registerName + ", " + addressText + "(fp)\n";
-			}
-
-			return(assembly);
-		}
-	}
-	//check params. ik this could go in a function i just want to copy and paste from above and change the word though
-	//it isn't used enough times for me to mess w it
-		for(int j = 0; j < FUNCTIONSLIST[FUNCTIONI].parameters.size(); j++)
-	{
-		//local variables
-		if(FUNCTIONSLIST[FUNCTIONI].parameters[j].name == operand)
-		{
-			//get address
-			addressText = std::to_string(FUNCTIONSLIST[FUNCTIONI].parameters[j].stackOffset);
-			//write assembly
-			if(type == "int")
-			{
-				assembly = "LW " + registerName + ", " + addressText + "(fp)\n";
-			}
-			if(type == "float")
-			{
-				assembly = "FLW " + registerName + ", " + addressText + "(fp)\n";
-			}
-
-			return(assembly);
-		}
-	}
-	for(int j = 0; j < SYMBOLTABLE.size(); j++)
-	{
-		if(SYMBOLTABLE[j].name == operand)
-		{
-			addressRegister = "t" + std::to_string(treg++);
-			addressText = std::to_string(SYMBOLTABLE[j].address);
-			if(type == "int")
-			{
-				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "LW " + registerName + ", 0("
-				+ addressRegister + ")\n";
-			}
-			if(type == "float")
-			{
-				assembly = "LA " + addressRegister + ", " + addressText + "\n" + "FLW " + registerName + ", 0("
-				+ addressRegister + ")\n";
-			}
-
-			return(assembly);
-		}
-	}
-	if(type == "int")
-	{
-		assembly = "LI " + registerName + ", " + operand + "\n";
-	}
-	else if(type == "float")
-	{
-		assembly = "FIMM.S " + registerName + ", " + operand + "\n";
-	}
-	return(assembly);
 }
 
 //change from milestone4
