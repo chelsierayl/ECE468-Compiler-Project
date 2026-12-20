@@ -672,7 +672,21 @@ int getDestination(Function& function, std::vector<RegisterInfo>& registers, con
 		//keep values
 		const std::set<std::string>& live = block.liveAfter[current];
 
-		index = selectRegister(registers, block, current, live);
+		//reuse current op if its old value is dead
+		for(int j = 0; j < registers.size(); j++)
+		{
+			if(registers[j].cannotSpill && registers[j].value != "" && live.count(registers[j].value) == 0)
+			{
+				index = j;
+				break;
+			}
+		}
+
+		if(index == -1)
+		{
+			index = selectRegister(registers, block, current, live);
+		}
+
 		assembly += emptyAdd(function, registers[index], type, block, current, live);
 	}
 
