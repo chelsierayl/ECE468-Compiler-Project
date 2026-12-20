@@ -716,87 +716,99 @@ void finishInstruct(Function& function, std::vector<RegisterInfo>& registers, co
 of deleting instructions and matches my milestone4 setup*/
 void livenessAnalysis(Function& function)
 {
-	for(int blockI = 0; blockI < function.blocks.size(); blockI++)
+	//CHANGES MADE TO TRY TO GET HIGHER SCORE FROM AUTOGRADER
+	//initialize each block before cross-block liveness
+	for(int i = 0; i < function.blocks.size(); i++)
 	{
-		BasicBlock& block = function.blocks[blockI];
-		std::set<std::string> live;
+		BasicBlock& block = function.blocks[i];
+		block.liveBefore.assign(block.instructions.size(), {});
+		block.liveAfter.assign(block.instructions.size(), {});
+	}
 
-		//globals, params, local vars live at exit (conservative)
-		for(int i = 0; (i < SYMBOLTABLE.size() || i < function.localVs.size() || i < function.parameters.size()); i++)
+	bool changed = true;
+	while(changed)
+	{
+		changed = false;
+
+		for(int blockI = 0; blockI < function.blocks.size(); blockI++)
 		{
-			if(i < SYMBOLTABLE.size())
-			{
-				live.insert(SYMBOLTABLE[i].name);
-			}
-			if(i < function.localVs.size())
-			{
-				live.insert(function.localVs[i].name);
-			}
-			if(i < function.parameters.size())
-			{
-				live.insert(function.parameters[i].name);
-			}
-		}
+			BasicBlock& block = function.blocks[blockI];
+			std::set<std::string> live;
+			std::set<std::string> oldBefore = block.liveBefore[0];
 
-		//cross-block conservation from DCE mile6
-		for(int other = 0; other < function.blocks.size(); other++)
-		{
-			if(other == blockI)
-			{
-				continue;
-			}
-			for(int i = 0; i < function.blocks[other].instructions.size(); i++)
-			{
-				std::vector<std::string> uses = getUses(function.blocks[other].instructions[i]);
+			const IRInstr& last = block.instructions.back();
 
+			if(last.operation != "jump" && last.operation != "return" && blockI + 1 < function.blocks.size())
+			{
+				const std::set<std::string>& next = function.blocks[blockI + 1].liveBefore[0];
+				live.insert(next.begin(), next.end());
+			}
+
+			//values need at jump or branch
+			if(last.operation == "jump" || last.operation == "false")
+			{
+				for(int other = 0; other < function.blocks.size(); other++)
+				{
+					const IRInstr& first = function.blocks[other].instructions[0];
+
+					bool label = (first.operation == "start" || first.operation == "else" || first.operation == "end");
+				
+					if(label && first.destination == last.destination)
+					{
+						const std::set<std::string>& next = function.blocks[other].liveBefore[0];
+
+						live.insert(next.begin(), next.end());
+						break;
+					}
+				}
+			}
+
+			//ADJSUTMENT BASED ON NOT GETTING 100 IN AUTOGRADER
+			//after return, kill locals/params and keep globals
+			if(block.instructions.back().operation == "return")
+			{
+				live.clear();
+
+				for(int i = 0; i < SYMBOLTABLE.size(); i++)
+				{
+					const Symbol* symbol = findsSymbol(function, SYMBOLTABLE[i].name);
+					
+					if(symbol != nullptr && symbol->localCheck == false)
+					{
+						live.insert(symbol->name);
+					}
+				}
+			}
+
+			block.liveBefore.resize(block.instructions.size());
+			block.liveAfter.resize(block.instructions.size());
+
+			//backwards analysis
+			for(int i = block.instructions.size(); i > 0;)
+			{
+				i--;
+
+				block.liveAfter[i] = live;
+
+				//remove the def
+				std::string checkDefined = getReg(block.instructions[i]);
+				if(checkDefined != "")
+				{
+					live.erase(checkDefined);
+				}
+
+				//does stay live before this instruction
+				std::vector<std::string> uses = getUses(block.instructions[i]);
 				for(int j = 0; j < uses.size(); j++)
 				{
 					live.insert(uses[j]);
 				}
+				block.liveBefore[i] = live;
 			}
-		}
-
-		//ADJSUTMENT BASED ON NOT GETTING 100 IN AUTOGRADER
-		//after return, kill locals/params and keep globals
-		if(block.instructions.back().operation == "return")
-		{
-			live.clear();
-
-			for(int i = 0; i < SYMBOLTABLE.size(); i++)
+			if(oldBefore != block.liveBefore[0])
 			{
-				const Symbol* symbol = findsSymbol(function, SYMBOLTABLE[i].name);
-				
-				if(symbol != nullptr && symbol->localCheck == false)
-				{
-					live.insert(symbol->name);
-				}
+				changed = true;
 			}
-		}
-
-		block.liveBefore.resize(block.instructions.size());
-		block.liveAfter.resize(block.instructions.size());
-
-		//backwards analysis
-		for(int i = block.instructions.size(); i > 0;)
-		{
-			i--;
-
-			block.liveAfter[i] = live;
-
-			//remove the def
-			std::string checkDefined = getReg(block.instructions[i]);
-			if(checkDefined != "")
-			{
-				live.erase(checkDefined);
-			}
-
-			//does stay live before this instruction
-			std::vector<std::string> uses = getUses(block.instructions[i]);
-			for(int j = 0; j < uses.size(); j++)
-			{
-				live.insert(uses[j]);
-			}
-			block.liveBefore[i] = live;
 		}
 	}
 }
