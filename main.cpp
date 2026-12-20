@@ -1947,6 +1947,24 @@ int main(int argc, char **argv) {
 			else if(IR[i].operation == "start" || IR[i].operation == "else" || IR[i].operation == "end")
 			{
 				fprintf(outputFile, "%s:\n", IR[i].destination.c_str());
+
+				//ADDITION AFTER AUTOGRADER
+				//incoming paths already save values
+				for(int j = 0; j < INTREGS.size() || j < FLOATREGS.size(); j++)
+				{
+					if(j < INTREGS.size())
+					{
+						INTREGS[j].value = "";
+						INTREGS[j].dirty = false;
+						INTREGS[j].cannotSpill = false;
+					}
+					if(j < FLOATREGS.size())
+					{
+						FLOATREGS[j].value = "";
+						FLOATREGS[j].dirty = false;
+						FLOATREGS[j].cannotSpill = false;
+					}
+				}
 			}
 			//check jump
 			else if(IR[i].operation == "jump")
@@ -2083,13 +2101,19 @@ int main(int argc, char **argv) {
 					if(j < INTREGS.size())
 					{
 						bool wasLocked = INTREGS[j].cannotSpill;
-						assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
-						INTREGS[j].cannotSpill = wasLocked;
+						if(INTREGS[j].dirty)
+						{
+							assembly += emptyAdd(function, INTREGS[j], "int", block, current, live);
+						}
+							INTREGS[j].cannotSpill = wasLocked;
 					}
 					if(j < FLOATREGS.size())
 					{
 						bool wasLocked = FLOATREGS[j].cannotSpill;
-						assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+						if(FLOATREGS[j].dirty)
+						{
+							assembly += emptyAdd(function, FLOATREGS[j], "float", block, current, live);
+						}
 						FLOATREGS[j].cannotSpill = wasLocked;
 					}
 				}
