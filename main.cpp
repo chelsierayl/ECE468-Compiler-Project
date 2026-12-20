@@ -764,7 +764,7 @@ void livenessAnalysis(Function& function)
 
 			for(int i = 0; i < SYMBOLTABLE.size(); i++)
 			{
-				SYMBOL* symbol = findSymbol(function, SYMBOLTABLE[i].name);
+				const Symbol* symbol = findsSymbol(function, SYMBOLTABLE[i].name);
 				
 				if(symbol != nullptr && symbol->localCheck == false)
 				{
